@@ -15,7 +15,7 @@ from matplotlib.cm import ScalarMappable
 REGION_ORDER = ("DML", "WIO", "EIO", "Aus", "VOL", "AS", "BS", "WS")
 REGION_NAME = {"DML":"DML","WIO":"WIO","EIO":"EIO","Aus":"Aus",
                "VOL":"VOL","AS":"AS","BS":"BS","WS":"Weddell"}
-FORM_BOTTOM = {"DML":.76,"WIO":.735,"EIO":.74,"Aus":.68,
+FORM_BOTTOM = {"DML":.76,"WIO":.735,"EIO":.68,"Aus":.63,
                "VOL":.79,"AS":.70,"BS":.75,"WS":.79}
 FIP_PALETTE = ("#2c9b60","#9fba70","#e8b47d","#a2a1a0","#2985bf")
 FORM_PALETTE = ("#fff1b8","#fdab7a","#e85d62","#a32161","#2d1237")
