@@ -230,6 +230,22 @@ class NC2Zarr:
         vars_ = list(dict.fromkeys(default_vars + list(extra_vars or [])))
         return {"coords": coords, "vars": vars_, "all": coords + vars_}
 
+    def _prepare_iceh_static_da(self, da: xr.DataArray, *, name: str | None = None, context: str = "static") -> xr.DataArray:
+        """Normalise history fields for static extraction and comparison.
+
+        Retain the original NC2Zarr behaviour for concatenated history inputs:
+        take the first time slice and remove non-dimensional coordinates.
+        Grid-asset construction is handled separately by CICEStaticBuilder.
+        """
+        da = da.copy()
+        if "time" in da.dims:
+            self.logger.warning("%s: %r unexpectedly has a time dimension; using the first time slice for static handling.", context, name or da.name)
+            da = da.isel(time=0, drop=True)
+        drop_now = [c for c in da.coords if (c == "time" or c == "time_bounds" or c not in da.dims)]
+        if drop_now:
+            da = da.drop_vars(drop_now, errors="ignore")
+        return da
+
     def _build_iceh_static_dataset(self, ds: xr.Dataset, *,
                                    static_coords=None,
                                    static_vars=None,
