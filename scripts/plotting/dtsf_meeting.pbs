@@ -1,0 +1,44 @@
+#!/bin/bash
+#PBS -P gv90
+#PBS -q normalbw
+#PBS -l ncpus=12
+#PBS -l mem=96GB
+#PBS -l walltime=08:00:00
+#PBS -l jobfs=5GB
+#PBS -l storage=gdata/gv90+gdata/xp65+gdata/ik11+scratch/gv90
+#PBS -j oe
+set -euo pipefail
+: "${SHUGA:?Set SHUGA repo path}"
+: "${RUNS:?Set RUNS}"
+: "${FIGS:?Set FIGS}"
+: "${PHASE:?Set PHASE}"
+module use /g/data/xp65/public/modules
+module load conda/analysis3-26.08
+export PYTHONPATH="$(dirname "$SHUGA"):${PYTHONPATH:-}"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export TMPDIR="/scratch/gv90/da1339/dtsf-analysis/$PBS_JOBID"
+export DASK_TEMPORARY_DIRECTORY="$TMPDIR"
+mkdir -p "$TMPDIR" "$FIGS"
+cd "$SHUGA"
+common=(--experiment-group LFI-waves-dyntens --start-date 1995-01-01 --end-date 1996-12-31 --hemisphere SH --project gv90 --user da1339 --grid-type Tc --methods binary-days --bin-window 11 --bin-min-days 9)
+case "$PHASE" in
+classify)
+    : "${SIM:?Set SIM}"
+    python scripts/classification/classify.py "${common[@]}" --sim-name "$SIM" --daily-root "$RUNS/$SIM/history" --netcdf-engine netcdf4 --chunks-time 7
+    ;;
+metrics)
+    : "${SIM:?Set SIM}"
+    for domain in FI SI; do
+        if [[ "$domain" == FI ]]; then names=FIA,FIT,FIV,FIP,FIA_by_region,FIT_by_region; else names=SIA,SIT,SIV,SIA_by_region,SIT_by_region; fi
+        python scripts/metrics/metrics.py "${common[@]}" --sim-name "$SIM" --ice-type "$domain" --metric-names "$names" --update-missing-only
+    done
+    ;;
+series)
+    python scripts/plotting/dtsf_meeting.py --mode series --out "$FIGS"
+    ;;
+maps)
+    : "${SIM:?Set SIM}"
+    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$FIGS" --stride "${STRIDE:-15}" --regions "${REGIONS:-DML,WIO,EIO,Aus,VOL,AS,BS,WS}"
+    ;;
+*) echo "Unknown PHASE $PHASE" >&2; exit 2;;
+esac
