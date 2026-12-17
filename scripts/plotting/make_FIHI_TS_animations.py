@@ -261,7 +261,7 @@ def find_common_dates(
     """
     first_sim = sim_names[0]
     first_dir = base_dir / first_sim / field / region
-    pattern = f"20??????_{first_sim}_{field}_{method_tag}.png"
+    pattern = f"????????_{first_sim}_{field}_{method_tag}.png"
 
     common_dates: List[str] = []
 
@@ -269,7 +269,7 @@ def find_common_dates(
         ymd = file_path.name[:8]
         mm = ymd[4:6]
 
-        if not re.match(r"^20[0-9]{6}$", ymd):
+        if not re.match(r"^[0-9]{8}$", ymd):
             continue
         if mm not in months:
             continue
