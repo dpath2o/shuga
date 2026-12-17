@@ -22,6 +22,8 @@ mkdir -p "$TMPDIR" "$FIGS"
 cd "$SHUGA"
 REGIONS="${REGIONS_SAFE:-DML|WIO|EIO|Aus|VOL|AS|BS|WS}"
 REGIONS="${REGIONS//|/,}"
+MAP_FIELDS="${MAP_FIELDS_SAFE:-}"
+MAP_FIELDS="${MAP_FIELDS//|/,}"
 common=(--experiment-group LFI-waves-dyntens --start-date 1995-01-01 --end-date 1996-12-31 --hemisphere SH --project gv90 --user da1339 --grid-type Tc --methods binary-days --bin-window 11 --bin-min-days 9)
 case "$PHASE" in
 classify)
@@ -43,7 +45,7 @@ native)
     ;;
 maps)
     : "${SIM:?Set SIM}"
-    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$FIGS" --stride "${STRIDE:-15}" --start "${MAP_START:-1996-04-01}" --end "${MAP_END:-1996-11-30}" --regions "${REGIONS:-DML,WIO,EIO,Aus,VOL,AS,BS,WS}"
+    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$FIGS" --stride "${STRIDE:-15}" --start "${MAP_START:-1996-04-01}" --end "${MAP_END:-1996-11-30}" --regions "$REGIONS" --fields "$MAP_FIELDS"
     ;;
 *) echo "Unknown PHASE $PHASE" >&2; exit 2;;
 esac
