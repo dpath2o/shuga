@@ -25,10 +25,35 @@ REGIONS="${REGIONS//|/,}"
 MAP_FIELDS="${MAP_FIELDS_SAFE:-}"
 MAP_FIELDS="${MAP_FIELDS//|/,}"
 common=(--experiment-group LFI-waves-dyntens --start-date 1995-01-01 --end-date 1996-12-31 --hemisphere SH --project gv90 --user da1339 --grid-type Tc --methods binary-days --bin-window 11 --bin-min-days 9)
+conversion=(--netcdf-engine "${NETCDF_ENGINE:-netcdf4}" --chunks-time 7 --conversion-chunks-time "${CONVERSION_CHUNKS_TIME:-7}" --conversion-workers "${CONVERSION_WORKERS:-0}" --conversion-worker-memory "${CONVERSION_WORKER_MEMORY:-auto}")
 case "$PHASE" in
+benchmark)
+    # June is already complete in the canonical baseline store; compare an
+    # isolated repeat against it, without touching production history/metrics.
+    : "${SIM:?Set SIM}"
+    [[ "$SIM" == dtsf-baseline ]] || { echo "Benchmark expects dtsf-baseline" >&2; exit 2; }
+    test_store="$ARCHIVE_GROUP/$SIM/zarr/benchmarks/$PBS_JOBID/iceh_daily.zarr"
+    python scripts/classification/classify.py --experiment-group LFI-waves-dyntens --sim-name "$SIM" --start-date 1995-06-01 --end-date 1995-06-30 --hemisphere SH --project gv90 --user da1339 --grid-type Tc --methods binary-days --bin-window 11 --bin-min-days 9 --daily-root "$ARCHIVE_GROUP/$SIM/history/daily" --cice-store "$test_store" --logs-root "$TMPDIR/logs" --conversion-only "${conversion[@]}"
+    python - "$ARCHIVE_GROUP/$SIM/zarr/iceh_daily.zarr" "$test_store" <<'PY'
+import sys
+import xarray as xr
+import numpy as np
+with xr.open_zarr(sys.argv[1], group="1995-06", consolidated=False, chunks=None) as ref, xr.open_zarr(sys.argv[2], group="1995-06", consolidated=False, chunks=None) as test:
+    assert dict(ref.sizes) == dict(test.sizes), (ref.sizes, test.sizes)
+    assert set(ref.variables) == set(test.variables)
+    xr.testing.assert_equal(ref.time, test.time)
+    for name in ref.variables:
+        a, b = ref[name], test[name]
+        assert a.dims == b.dims and a.dtype == b.dtype, name
+        idx = {dim: sorted(set((0, a.sizes[dim] // 2, a.sizes[dim] - 1))) for dim in a.dims if a.sizes[dim]}
+        np.testing.assert_array_equal(a.isel(idx).values, b.isel(idx).values, err_msg=name)
+    print("BENCHMARK PASS: dimensions, timestamps, variables, dtypes and sampled values match June reference", flush=True)
+PY
+    echo "Benchmark store: $test_store"
+    ;;
 classify)
     : "${SIM:?Set SIM}"
-    python scripts/classification/classify.py "${common[@]}" --sim-name "$SIM" --daily-root "$ARCHIVE_GROUP/$SIM/history/daily" --netcdf-engine netcdf4 --chunks-time 7
+    python scripts/classification/classify.py "${common[@]}" --sim-name "$SIM" --daily-root "$ARCHIVE_GROUP/$SIM/history/daily" "${conversion[@]}"
     ;;
 metrics)
     : "${SIM:?Set SIM}"
