@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse, sys
+import argparse, sys, os
+from contextlib import ExitStack
 from pathlib import Path
 package_parent = Path(__file__).resolve().parents[3]
 if str(package_parent) not in sys.path:
@@ -60,6 +61,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--archive-root", default=None)
     p.add_argument("--daily-root", default=None)
     p.add_argument("--netcdf-engine", default="scipy")
+    p.add_argument("--conversion-workers", type=int, default=0,
+                   help="Opt-in local Dask worker processes (one thread each) for history conversion only; 0 uses the existing scheduler.")
+    p.add_argument("--conversion-worker-memory", default="auto",
+                   help="Dask memory limit per conversion worker, e.g. 35GiB.")
+    p.add_argument("--conversion-chunks-time", type=int, default=None,
+                   help="Time chunk size for conversion only; defaults to --chunks-time.")
+    p.add_argument("--conversion-only", action="store_true",
+                   help="Return after conversion; do not run classification.")
     p.add_argument("--overwrite-history", action="store_true")
     p.add_argument("--overwrite-static", action="store_true")
     p.add_argument("--delete-original", action="store_true")
@@ -68,7 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 def main() -> None:
-    args         = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.conversion_workers < 0 or (args.conversion_chunks_time is not None and args.conversion_chunks_time < 1):
+        parser.error('Conversion workers must be nonnegative and time chunks positive')
+    if args.conversion_only and args.skip_history_conversion:
+        parser.error('--conversion-only conflicts with --skip-history-conversion')
     if str(args.ice_type).strip().upper() != "FI":
         raise ValueError("The classification workflow must be run with --ice-type FI. "
                          "It writes both FI and PI classification stores from the FI parent mask. "
@@ -139,17 +153,32 @@ def main() -> None:
         logger.info("Resolved CICE store target: %s", pth_cfg.resolve_cice_store())
         logger.info("Resolved static store    : %s", pth_cfg.resolve_static_store())
     else:
-        converter = NC2Zarr(pth_cfg       = pth_cfg,
-                            logger        = logger,
-                            chunks        = chunks,
-                            netcdf_engine = args.netcdf_engine)
-        conv = converter.ensure_iceh_stores(dt0_str          = args.start_date,
-                                            dtN_str          = args.end_date,
-                                            daily_root       = args.daily_root,
-                                            hourly_root      = args.hourly_root,
-                                            overwrite        = args.overwrite_history,
-                                            overwrite_static = args.overwrite_static,
-                                            delete_original  = args.delete_original)
+        with ExitStack() as stack:
+            if args.conversion_workers:
+                from distributed import Client, LocalCluster
+                cluster = stack.enter_context(LocalCluster(
+                    n_workers=args.conversion_workers,
+                    threads_per_worker=1,
+                    processes=True,
+                    memory_limit=args.conversion_worker_memory,
+                    local_directory=os.environ.get("DASK_TEMPORARY_DIRECTORY"),
+                    dashboard_address=None,
+                ))
+                client = stack.enter_context(Client(cluster))
+                client.wait_for_workers(args.conversion_workers)
+                logger.info("Conversion Dask cluster: %d process workers, 1 thread each, memory_limit=%s",
+                            args.conversion_workers, args.conversion_worker_memory)
+            converter = NC2Zarr(pth_cfg       = pth_cfg,
+                                logger        = logger,
+                                chunks        = {"time": args.conversion_chunks_time or chunks_time},
+                                netcdf_engine = args.netcdf_engine)
+            conv = converter.ensure_iceh_stores(dt0_str          = args.start_date,
+                                                dtN_str          = args.end_date,
+                                                daily_root       = args.daily_root,
+                                                hourly_root      = args.hourly_root,
+                                                overwrite        = args.overwrite_history,
+                                                overwrite_static = args.overwrite_static,
+                                                delete_original  = args.delete_original)
         logger.info("Resolved/updated CICE store: %s", conv.cice_store)
         if conv.static_store is not None:
             logger.info("Resolved/updated static store: %s", conv.static_store)
@@ -161,6 +190,9 @@ def main() -> None:
                     conv.months_skipped,
                     conv.daily_files_seen,
                     conv.daily_files_used)
+    if args.conversion_only:
+        logger.info("Conversion-only run finished; skipping classification")
+        return
     logger.info("Resolved classification root: %s", pth_cfg.classification_root_path)
     runner = CICEClassifier(run_cfg = run_cfg,
                             cls_cfg = cls_cfg,
