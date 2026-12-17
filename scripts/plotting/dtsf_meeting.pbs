@@ -20,6 +20,8 @@ export TMPDIR="/scratch/gv90/da1339/dtsf-analysis/$PBS_JOBID"
 export DASK_TEMPORARY_DIRECTORY="$TMPDIR"
 mkdir -p "$TMPDIR" "$FIGS"
 cd "$SHUGA"
+REGIONS="${REGIONS_SAFE:-DML|WIO|EIO|Aus|VOL|AS|BS|WS}"
+REGIONS="${REGIONS//|/,}"
 common=(--experiment-group LFI-waves-dyntens --start-date 1995-01-01 --end-date 1996-12-31 --hemisphere SH --project gv90 --user da1339 --grid-type Tc --methods binary-days --bin-window 11 --bin-min-days 9)
 case "$PHASE" in
 classify)
