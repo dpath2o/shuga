@@ -118,8 +118,9 @@ def native_series(out, *, preview=False):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out",type=Path,required=True)
-    ap.add_argument("--mode",choices=("series","maps","native","preview"),required=True)
+    ap.add_argument("--mode",choices=("series","maps","native","preview","metrics-preview"),required=True)
     ap.add_argument("--case",choices=CASES)
+    ap.add_argument("--plot-backend",choices=("matplotlib","gmt"),default="matplotlib")
     ap.add_argument("--regions",default=",".join(ANTARCTIC_8_REGIONS))
     ap.add_argument("--stride",type=int,default=15)
     ap.add_argument("--fields",default="",help="Optional comma-separated map fields; default all applicable")
@@ -135,6 +136,26 @@ def main():
     if requested-set(SCALES): ap.error("Unknown field")
     if a.mode in ("native","preview"):
         native_series(a.out,preview=a.mode=="preview")
+        return
+    if a.mode=="metrics-preview":
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        for domain,names in (("FI",("FIA","FIT")),("SI",("SIA","SIT"))):
+            method=METHOD if domain=="FI" else "raw"
+            with_data=[]
+            for case in CASES[:2]:
+                cfg,_=context(case,domain)
+                with load_metrics(**cfg,classification=method,chunks=None) as ds:
+                    with_data.append(ds[list(names)].load())
+            for name in names:
+                fig,ax=plt.subplots(figsize=(10,3.8))
+                for case,ds in zip(CASES[:2],with_data):
+                    ax.plot(ds.time.values,ds[name].values,label=case)
+                ax.set_title(f"{name}: stored shuga metric (DTSF pending)" + (" — legacy thickness convention" if name.endswith("T") else ""))
+                ax.set_ylabel(str(with_data[0][name].attrs.get("units","")))
+                ax.legend(); ax.grid(alpha=.25); fig.tight_layout()
+                fig.savefig(a.out/f"{name}_total.png",dpi=180); plt.close(fig)
         return
     if a.mode=="series":
         import matplotlib
@@ -173,10 +194,11 @@ def main():
             _,p=context(CASES[0],domain)
             method=METHOD if domain=="FI" else "raw"
             try:
+                if a.plot_backend!="gmt": raise RuntimeError("Matplotlib selected")
                 p.plot_timeseries_multi(name,method,CASES,region=region,add_f2020=False,
                        output_path=str(a.out/f"{name}_{region}.png"))
             except Exception as exc:
-                print(f"GMT plot failed for {name} {region}: {exc}; using matplotlib with same shuga metrics",flush=True)
+                if a.plot_backend=="gmt": print(f"GMT plot failed for {name} {region}: {exc}; using matplotlib with same shuga metrics",flush=True)
                 fig,ax=plt.subplots(figsize=(10,3.8))
                 for case in CASES: ax.plot(sub.date,sub[case],label=case)
                 ax.set_title(f"{name} {region}");ax.set_ylabel(sub.units.iloc[0])
@@ -195,12 +217,20 @@ def main():
     names=["aice","hi","strength","divu","shear"]
     if a.case!=CASES[0]: names+=["fsdrad","wave_sig_ht"]
     if a.case==CASES[2]: names+=["ktens_eff","dtens_flarge"]
-    ds=load_cice(**cfg,variables=names+["TLON","TLAT"],hemisphere="SH",chunks={"time":7})
+    ds=load_cice(**cfg,variables=names+["TLON","TLAT"]+(["tmask"] if a.plot_backend=="matplotlib" else []),hemisphere="SH",chunks={"time":7})
     masks=load_classified(**cfg,classification=METHOD,variables=["FI_mask"],hemisphere="SH",grid_type="Tc",chunks={"time":7})
     ds,mask=xr.align(ds,masks["FI_mask"],join="inner")
     if not ds.sizes.get("time",0): raise ValueError("No common history/classification dates")
-    pygmt=p._require_pygmt()
-    lon,lat=ds["TLON"],ds["TLAT"]
+    if a.plot_backend=="gmt":
+        pygmt=p._require_pygmt()
+    else:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        land=ds["tmask"]
+        if "time" in land.dims: land=land.isel(time=0,drop=True)
+        land=land.squeeze(drop=True).load()
+    lon,lat=ds["TLON"].load(),ds["TLAT"].load()
     dates=pd.DatetimeIndex(ds.time.values)
     selected=dates[(dates>=pd.Timestamp(a.start))&(dates<=pd.Timestamp(a.end))][::a.stride]
     if not len(selected): raise ValueError("No selected map dates")
@@ -213,17 +243,33 @@ def main():
         out=a.out/a.case/field/region/f"{tag}_{a.case}_{field}_{METHOD}.png"
         out.parent.mkdir(parents=True,exist_ok=True)
         if out.exists() and out.stat().st_size>0: return
+        print(f"Rendering {a.plot_backend}: {out}",flush=True)
         data=p.pygmt_da_prep(x,lon=lon,lat=lat,region=reg)
-        fig=pygmt.Figure()
-        proj=p.projection_from_region(reg,fig_size=12)
         cmap,series=SCALES[field]
-        pygmt.makecpt(cmap=cmap,series=series,continuous=True)
-        p.pygmt_base_layer(fig,reg,proj,title=f"{a.case} {region} {field} {tag}")
-        if not data.empty:
-            fig.plot(x=data["lon"],y=data["lat"],style=p.plt_cfg.grid_style,fill=data["z"],cmap=True)
-        fig.colorbar(position=p.plt_cfg.colorbar_position,frame=[f"x+l{field}"])
         tmp=out.with_name(out.stem+".tmp.png")
-        fig.savefig(tmp)
+        if a.plot_backend=="gmt":
+            fig=pygmt.Figure()
+            proj=p.projection_from_region(reg,fig_size=12)
+            pygmt.makecpt(cmap=cmap,series=series,continuous=True)
+            p.pygmt_base_layer(fig,reg,proj,title=f"{a.case} {region} {field} {tag}")
+            if not data.empty:
+                fig.plot(x=data["lon"],y=data["lat"],style=p.plt_cfg.grid_style,fill=data["z"],cmap=True)
+            fig.colorbar(position=p.plt_cfg.colorbar_position,frame=[f"x+l{field}"])
+            fig.savefig(tmp)
+        else:
+            # Offline fallback: native grid points and model land mask, not GMT coastlines.
+            land_points=p.pygmt_da_prep(xr.ones_like(lon).where(land==0),lon=lon,lat=lat,region=reg)
+            fig,ax=plt.subplots(figsize=(10,5))
+            ax.set_facecolor("#ecf5fb")
+            ax.scatter(land_points["lon"],land_points["lat"],s=3,c="#b8b8b8",linewidths=0)
+            dots=ax.scatter(data["lon"],data["lat"],c=data["z"],s=4,linewidths=0,
+                           cmap="RdBu_r" if cmap=="polar" else cmap,vmin=series[0],vmax=series[1])
+            ax.set_xlim(reg[0],reg[1]); ax.set_ylim(reg[2],reg[3])
+            ax.set_aspect(1/max(0.1,np.cos(np.deg2rad((reg[2]+reg[3])/2))))
+            ax.set_xlabel("Longitude (°)"); ax.set_ylabel("Latitude (°)")
+            ax.set_title(f"{a.case} | {region} | {field} | {tag}")
+            fig.colorbar(dots,ax=ax,label=field,shrink=.8)
+            fig.tight_layout(); fig.savefig(tmp,dpi=180); plt.close(fig)
         tmp.replace(out)
         print(out,flush=True)
     for t in selected:
