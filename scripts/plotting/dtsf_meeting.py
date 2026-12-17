@@ -6,6 +6,7 @@ import pandas as pd
 import xarray as xr
 from shuga.configs import RunSpec,ClassificationSpec,MetricsSpec,ShugaPaths
 from shuga.io import load_cice,load_classified
+from shuga.metrics.calculations import compute_volume_series,compute_thickness_series
 from shuga.plotting.cice import CICEPlotter
 from shuga.core.regions import ANTARCTIC_8_REGIONS
 
@@ -14,23 +15,65 @@ GROUP="LFI-waves-dyntens"
 METHOD="binary-days"
 SCALES={"aice":("viridis",[0,1,.05]),"hi":("viridis",[0,3,.1]),
         "FIHI_TS":("viridis",[0,3,.1]),"FIC":("viridis",[0,1,.05]),
-        "strength":("viridis",[0,50000,2500]),"fsdrad":("viridis",[0,1000,50]),
+        "strength":("viridis",[0,50000,2500]),"divu":("polar",[-20,20,2]),"shear":("viridis",[0,40,2]),"FIHI_ice":("viridis",[0,3,.1]),"fsdrad":("viridis",[0,1000,50]),
         "wave_sig_ht":("viridis",[0,6,.25]),"ktens_eff":("viridis",[.01,.2,.01]),
         "dtens_flarge":("viridis",[0,1,.05]),"FIP":("viridis",[0,100,5])}
 
 def context(case,domain="FI"):
     run=RunSpec(sim_name=case,start_date="1995-01-01",end_date="1996-12-31",
                 hemisphere="SH",project="gv90",user="da1339",experiment_group=GROUP)
-    cls=ClassificationSpec(ice_type=domain,grid_type="Tc",methods=(METHOD,))
-    met=MetricsSpec(methods=(METHOD,))
+    method="raw" if domain=="SI" else METHOD
+    cls=ClassificationSpec(ice_type=domain,grid_type="Tc",methods=(method,))
+    met=MetricsSpec(methods=(method,))
     paths=ShugaPaths(run_cfg=run,cls_cfg=cls,met_cfg=met)
     p=CICEPlotter(run_cfg=run,cls_cfg=cls,met_cfg=met,pth_cfg=paths,chunks={"time":7})
     return dict(run_cfg=run,cls_cfg=cls,met_cfg=met,pth_cfg=paths),p
 
+def native_series(out):
+    """Use existing shuga metric formulae with ice-covered, not effective, thickness.
+
+    CICE history hi is volume per grid-cell area. hi/aice is the ratio of
+    daily means, not a mean of instantaneous floe thickness.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    rows=[]
+    for case in CASES:
+        for domain in ("FI","SI"):
+            cfg,_=context(case,domain)
+            method=METHOD if domain=="FI" else "raw"
+            ds=load_cice(**cfg,variables=["aice","hi","tarea"],hemisphere="SH",chunks={"time":7})
+            mask=load_classified(**cfg,classification=method,variables=[domain+"_mask"],hemisphere="SH",chunks={"time":7})[domain+"_mask"]
+            ds,mask=xr.align(ds,mask,join="inner")
+            if not ds.sizes.get("time",0): raise ValueError("No common history/classification dates")
+            area=ds.tarea
+            units=str(area.attrs.get("units","")).lower().replace(" ","").replace("**","").replace("^","")
+            if units not in ("m2","cm2","km2"): raise ValueError(f"Unexpected tarea units: {units}")
+            area=area*{"m2":1,"cm2":1e-4,"km2":1e6}[units]
+            covered=ds.aice>0
+            mask=mask.fillna(False).astype(bool)&covered
+            h=ds.hi.where(covered)/ds.aice.where(covered)
+            vol=compute_volume_series(ds.aice,h,area,mask,name="volume",long_name="Native CICE ice volume").compute()/1e9
+            thick=compute_thickness_series(ds.aice,h,area,mask,name="thickness",long_name="Ice-covered mean thickness").compute()
+            for t,v,hv in zip(vol.time.values,vol.values,thick.values):
+                rows.append(dict(case=case,domain=domain,date=pd.Timestamp(t),volume_km3=float(v),thickness_m=float(hv)))
+    df=pd.DataFrame(rows)
+    df.to_csv(out/"native_thickness_volume.csv",index=False)
+    for domain in ("FI","SI"):
+        for field,units,tag in (("volume_km3","km³","V"),("thickness_m","m","T")):
+            fig,ax=plt.subplots(figsize=(10,3.8))
+            for case in CASES:
+                d=df[(df.case==case)&(df.domain==domain)]
+                ax.plot(d.date,d[field],label=case)
+            ax.set_ylabel(units); ax.set_title(domain+" native CICE "+field.split("_")[0])
+            ax.legend(); ax.grid(alpha=.25); fig.tight_layout()
+            fig.savefig(out/f"{domain}{tag}_native_total.png",dpi=180);plt.close(fig)
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out",type=Path,required=True)
-    ap.add_argument("--mode",choices=("series","maps"),required=True)
+    ap.add_argument("--mode",choices=("series","maps","native"),required=True)
     ap.add_argument("--case",choices=CASES)
     ap.add_argument("--regions",default=",".join(ANTARCTIC_8_REGIONS))
     ap.add_argument("--stride",type=int,default=15)
@@ -39,17 +82,20 @@ def main():
     a=ap.parse_args()
     a.out.mkdir(parents=True,exist_ok=True)
     regions=a.regions.split(",")
+    if a.mode=="native":
+        native_series(a.out)
+        return
     if a.mode=="series":
         for domain,names in (("FI",("FIA","FIT","FIV")),("SI",("SIA","SIT","SIV"))):
             _,p=context(CASES[0],domain)
             for name in names:
                 for region in (["total"]+regions if name in ("FIA","FIT","SIA","SIT") else ["total"]):
-                    p.plot_timeseries_multi(name,METHOD,CASES,region=region,add_f2020=False,
+                    p.plot_timeseries_multi(name,METHOD if domain=="FI" else "raw",CASES,region=region,add_f2020=False,
                          output_path=str(a.out/f"{name}_{region}.png"))
         return
     if not a.case: ap.error("--case required for maps")
     cfg,p=context(a.case)
-    names=["aice","hi","strength"]
+    names=["aice","hi","strength","divu","shear"]
     if a.case!=CASES[0]: names+=["fsdrad","wave_sig_ht"]
     if a.case==CASES[2]: names+=["ktens_eff","dtens_flarge"]
     ds=load_cice(**cfg,variables=names+["TLON","TLAT"],hemisphere="SH",chunks={"time":7})
@@ -83,7 +129,7 @@ def main():
         ice=day.aice>.15
         # Preserve native hi convention; do not silently convert to floe thickness.
         fields={"aice":day.aice.where(ice),"hi":day.hi.where(ice),
-                "FIHI_TS":day.hi.where(m),"FIC":day.aice.where(m,0)}
+                "FIHI_TS":day.hi.where(m),"FIHI_ice":(day.hi/day.aice.where(day.aice>0)).where(m),"FIC":day.aice.where(m,0)}
         fields.update({n:day[n].where(ice) for n in names if n not in ("aice","hi")})
         for field,x in fields.items():
             for region in regions: draw(x,field,region,t.strftime("%Y%m%d"))
