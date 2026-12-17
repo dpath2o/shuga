@@ -70,7 +70,7 @@ submit() {
         printf 'plan-%s-%s\n' "$phase" "$sim"
     else
         local id
-        id=$("${cmd[@]}")
+        id=$("${cmd[@]}") || { echo "Submission failed: $phase $sim" >&2; return 1; }
         printf '%s\t%s\t%s\t%s\n' "$phase" "$sim" "$id" "$dep" >> "$ledger"
         printf 'Submitted %s %s: %s\n' "$phase" "$sim" "$id" >&2
         printf '%s\n' "$id"
