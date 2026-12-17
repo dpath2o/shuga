@@ -9,7 +9,7 @@
 #PBS -j oe
 set -euo pipefail
 : "${SHUGA:?Set SHUGA repo path}"
-: "${RUNS:?Set RUNS}"
+: "${ARCHIVE_GROUP:=/g/data/gv90/da1339/afim_output/LFI-waves-dyntens}"
 : "${FIGS:?Set FIGS}"
 : "${PHASE:?Set PHASE}"
 module use /g/data/xp65/public/modules
@@ -28,7 +28,7 @@ common=(--experiment-group LFI-waves-dyntens --start-date 1995-01-01 --end-date 
 case "$PHASE" in
 classify)
     : "${SIM:?Set SIM}"
-    python scripts/classification/classify.py "${common[@]}" --sim-name "$SIM" --daily-root "$RUNS/$SIM/history" --netcdf-engine netcdf4 --chunks-time 7
+    python scripts/classification/classify.py "${common[@]}" --sim-name "$SIM" --daily-root "$ARCHIVE_GROUP/$SIM/history/daily" --netcdf-engine netcdf4 --chunks-time 7
     ;;
 metrics)
     : "${SIM:?Set SIM}"
