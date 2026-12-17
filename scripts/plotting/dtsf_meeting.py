@@ -39,7 +39,7 @@ def write_table(path,rows):
     lines.extend([r"\bottomrule",r"\end{tabular}"])
     path.write_text("\n".join(lines)+"\n")
 
-def native_series(out):
+def native_series(out, *, preview=False):
     """Use existing shuga metric formulae with ice-covered, not effective, thickness.
 
     CICE history hi is volume per grid-cell area. hi/aice is the ratio of
@@ -49,13 +49,18 @@ def native_series(out):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     rows=[]
-    for case in CASES:
+    cases=CASES[:2] if preview else CASES
+    for case in cases:
         for domain in ("FI","SI"):
             cfg,_=context(case,domain)
             method=METHOD if domain=="FI" else "raw"
             ds=load_cice(**cfg,variables=["aice","hi","tarea"],hemisphere="SH",chunks={"time":7})
-            mask=load_classified(**cfg,classification=method,variables=[domain+"_mask"],hemisphere="SH",chunks={"time":7})[domain+"_mask"]
-            ds,mask=xr.align(ds,mask,join="inner")
+            if domain=="FI":
+                mask=load_classified(**cfg,classification=method,variables=["FI_mask"],hemisphere="SH",chunks={"time":7})["FI_mask"]
+                ds,mask=xr.align(ds,mask,join="inner")
+            else:
+                # Total sea ice is derived from concentration, not a stored SI classification.
+                mask=ds.aice>=cfg["cls_cfg"].aice_thresh
             if not ds.sizes.get("time",0): raise ValueError("No common history/classification dates")
             area=ds.tarea
             units=str(area.attrs.get("units","")).lower().replace(" ","").replace("**","").replace("^","")
@@ -64,13 +69,35 @@ def native_series(out):
             covered=ds.aice>0
             mask=mask.fillna(False).astype(bool)&covered
             h=ds.hi.where(covered)/ds.aice.where(covered)
-            vol=compute_volume_series(ds.aice,h,area,mask,name="volume",long_name="Native CICE ice volume").compute()/1e9
-            thick=compute_thickness_series(ds.aice,h,area,mask,name="thickness",long_name="Ice-covered mean thickness").compute()
-            extent=compute_area_series(xr.ones_like(ds.aice),area,mask,name="extent",long_name="Classified ice extent").compute()/1e6
-            for t,v,hv,e in zip(vol.time.values,vol.values,thick.values,extent.values):
-                rows.append(dict(case=case,domain=domain,date=pd.Timestamp(t),volume_km3=float(v),thickness_m=float(hv),extent_km2=float(e)))
+            area_ts=compute_area_series(ds.aice,area,mask,name="area",long_name="Concentration-weighted ice area",scale=cfg["met_cfg"].area_scale)
+            thick=compute_thickness_series(ds.aice,h,area,mask,name="thickness",long_name="Ice-covered mean thickness")
+            series={"area_1000km2":area_ts,"thickness_m":thick}
+            if not preview:
+                series["volume_km3"]=compute_volume_series(ds.aice,h,area,mask,name="volume",long_name="Native CICE ice volume")/1e9
+                series["extent_km2"]=compute_area_series(xr.ones_like(ds.aice),area,mask,name="extent",long_name="Classified ice extent")/1e6
+            computed=xr.Dataset(series).compute()
+            for i,t in enumerate(computed.time.values):
+                rows.append(dict(case=case,domain=domain,date=pd.Timestamp(t),**{name:float(computed[name].values[i]) for name in series}))
+            ds.close()
+            print(f"Computed native {domain} metrics for {case}",flush=True)
     df=pd.DataFrame(rows)
     df.to_csv(out/"native_thickness_volume.csv",index=False)
+    if preview:
+        # This is an explicitly two-case preview, in a separate output directory.
+        # Never generate a three-case contrast/table without the DTSF baseline.
+        for domain in ("FI","SI"):
+            for field,units,filename,label in (
+                ("area_1000km2","10³ km²",f"{domain}A_total.png","area"),
+                ("thickness_m","m",f"{domain}T_native_total.png","ice-covered mean thickness"),
+            ):
+                fig,ax=plt.subplots(figsize=(10,3.8))
+                for case in cases:
+                    d=df[(df.case==case)&(df.domain==domain)]
+                    ax.plot(d.date,d[field],label=case)
+                ax.set_title(f"{domain} {label}: control and waves only (DTSF pending)")
+                ax.set_ylabel(units); ax.legend(); ax.grid(alpha=.25); fig.tight_layout()
+                fig.savefig(out/filename,dpi=180); plt.close(fig)
+        return
     stats=df[df.date.dt.year==1996].groupby(["domain","case"])[["volume_km3","thickness_m","extent_km2"]].mean()
     stats.to_csv(out/"1996_native_summary.csv")
     rows_table=[]
@@ -91,7 +118,7 @@ def native_series(out):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out",type=Path,required=True)
-    ap.add_argument("--mode",choices=("series","maps","native"),required=True)
+    ap.add_argument("--mode",choices=("series","maps","native","preview"),required=True)
     ap.add_argument("--case",choices=CASES)
     ap.add_argument("--regions",default=",".join(ANTARCTIC_8_REGIONS))
     ap.add_argument("--stride",type=int,default=15)
@@ -106,8 +133,8 @@ def main():
     if any(r not in ANTARCTIC_8_REGIONS for r in regions): ap.error("Unknown region")
     requested=set(a.fields.split(",")) if a.fields else set()
     if requested-set(SCALES): ap.error("Unknown field")
-    if a.mode=="native":
-        native_series(a.out)
+    if a.mode in ("native","preview"):
+        native_series(a.out,preview=a.mode=="preview")
         return
     if a.mode=="series":
         import matplotlib
