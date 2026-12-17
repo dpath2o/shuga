@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from shuga.configs import RunSpec,ClassificationSpec,MetricsSpec,ShugaPaths
-from shuga.io import load_cice,load_classified
+from shuga.io import load_cice,load_classified,load_metrics
 from shuga.metrics.calculations import compute_area_series,compute_volume_series,compute_thickness_series,compute_persistence_mask
 from shuga.plotting.cice import CICEPlotter
 from shuga.core.regions import ANTARCTIC_8_REGIONS
@@ -93,12 +93,52 @@ def main():
         native_series(a.out)
         return
     if a.mode=="series":
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        rows=[]
         for domain,names in (("FI",("FIA","FIT","FIV")),("SI",("SIA","SIT","SIV"))):
+            method=METHOD if domain=="FI" else "raw"
+            for case in CASES:
+                cfg,_=context(case,domain)
+                ds=load_metrics(**cfg,classification=method,chunks={"time":31})
+                for name in names:
+                    for region in (["total"]+regions if name in ("FIA","FIT","SIA","SIT") else ["total"]):
+                        da=ds[name] if region=="total" else ds[name+"_by_region"].sel(region=region)
+                        units=str(da.attrs.get("units",""))
+                        for t,v in zip(da.time.values,da.values):
+                            rows.append(dict(case=case,metric=name,region=region,date=pd.Timestamp(t),value=float(v),units=units))
+        frame=pd.DataFrame(rows)
+        frame.to_csv(a.out/"shuga_metrics_daily.csv",index=False)
+        wide=frame.pivot(index=["metric","region","date","units"],columns="case",values="value").reset_index()
+        wide["waves_effect"]=wide[CASES[1]]-wide[CASES[0]]
+        wide["DTSF_effect"]=wide[CASES[2]]-wide[CASES[1]]
+        wide["combined_effect"]=wide[CASES[2]]-wide[CASES[0]]
+        wide.to_csv(a.out/"shuga_metrics_contrasts.csv",index=False)
+        stats=wide[wide.date.dt.year==1996].groupby(["metric","region","units"])[list(CASES)+["waves_effect","DTSF_effect","combined_effect"]].mean()
+        stats.to_csv(a.out/"1996_shuga_summary.csv")
+        print(stats.to_string(),flush=True)
+        for (name,region),sub in wide.groupby(["metric","region"]):
+            domain=name[:2]
             _,p=context(CASES[0],domain)
-            for name in names:
-                for region in (["total"]+regions if name in ("FIA","FIT","SIA","SIT") else ["total"]):
-                    p.plot_timeseries_multi(name,METHOD if domain=="FI" else "raw",CASES,region=region,add_f2020=False,
-                         output_path=str(a.out/f"{name}_{region}.png"))
+            method=METHOD if domain=="FI" else "raw"
+            try:
+                p.plot_timeseries_multi(name,method,CASES,region=region,add_f2020=False,
+                       output_path=str(a.out/f"{name}_{region}.png"))
+            except Exception as exc:
+                print(f"GMT plot failed for {name} {region}: {exc}; using matplotlib with same shuga metrics",flush=True)
+                fig,ax=plt.subplots(figsize=(10,3.8))
+                for case in CASES: ax.plot(sub.date,sub[case],label=case)
+                ax.set_title(f"{name} {region}");ax.set_ylabel(sub.units.iloc[0])
+                ax.legend();ax.grid(alpha=.25);fig.tight_layout()
+                fig.savefig(a.out/f"{name}_{region}.png",dpi=180);plt.close(fig)
+            if name in ("FIA","SIA") and region=="total":
+                fig,ax=plt.subplots(figsize=(10,3.8))
+                ax.plot(sub.date,sub.waves_effect,label="Waves - control")
+                ax.plot(sub.date,sub.DTSF_effect,label="DTSF - waves")
+                ax.axhline(0,color="black",lw=.7);ax.set_ylabel(sub.units.iloc[0])
+                ax.set_title(f"{name}: matched differences");ax.legend();ax.grid(alpha=.25);fig.tight_layout()
+                fig.savefig(a.out/f"{name}_delta_total.png",dpi=180);plt.close(fig)
         return
     if not a.case: ap.error("--case required for maps")
     cfg,p=context(a.case)
