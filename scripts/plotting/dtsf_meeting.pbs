@@ -29,16 +29,19 @@ classify)
 metrics)
     : "${SIM:?Set SIM}"
     for domain in FI SI; do
-        if [[ "$domain" == FI ]]; then names=FIA,FIT,FIV,FIP,FIA_by_region,FIT_by_region; else names=SIA,SIT,SIV,SIA_by_region,SIT_by_region; fi
-        python scripts/metrics/metrics.py "${common[@]}" --sim-name "$SIM" --ice-type "$domain" --metric-names "$names" --update-missing-only
+        if [[ "$domain" == FI ]]; then names=FIA,FIT,FIV,FIP,FIA_by_region,FIT_by_region; method=binary-days; else names=SIA,SIT,SIV,SIA_by_region,SIT_by_region; method=raw; fi
+        python scripts/metrics/metrics.py "${common[@]}" --sim-name "$SIM" --ice-type "$domain" --methods "$method" --metric-names "$names" --update-missing-only
     done
     ;;
 series)
     python scripts/plotting/dtsf_meeting.py --mode series --out "$FIGS"
     ;;
+native)
+    python scripts/plotting/dtsf_meeting.py --mode native --out "$FIGS"
+    ;;
 maps)
     : "${SIM:?Set SIM}"
-    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$FIGS" --stride "${STRIDE:-15}" --regions "${REGIONS:-DML,WIO,EIO,Aus,VOL,AS,BS,WS}"
+    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$FIGS" --stride "${STRIDE:-15}" --start "${MAP_START:-1996-04-01}" --end "${MAP_END:-1996-11-30}" --regions "${REGIONS:-DML,WIO,EIO,Aus,VOL,AS,BS,WS}"
     ;;
 *) echo "Unknown PHASE $PHASE" >&2; exit 2;;
 esac
