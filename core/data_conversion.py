@@ -145,8 +145,11 @@ class NC2Zarr:
             self.logger.warning("[%s] reopening existing group failed; will rewrite (%s)", month, exc)
             return True, f"failed to reopen existing group: {exc}"
         try:
-            attrs = ds.attrs or {}
-            old_sig = attrs.get("_nc2zarr_source_signature")
+            # Read raw group metadata: some xarray backends hide attributes
+            # prefixed with _nc as reserved NetCDF/NCZarr metadata.
+            attrs = self._read_group_attrs(group_path)
+            old_sig = attrs.get("shuga_nc2zarr_source_signature", attrs.get("_nc2zarr_source_signature"))
+            committed = attrs.get("shuga_nc2zarr_atomic_write", attrs.get("_nc2zarr_atomic_write")) == 1
             new_sig = self._source_signature(source_files)
             expected_count = len(source_files)
             actual_count = int(ds.sizes.get("time", 0))
@@ -154,7 +157,9 @@ class NC2Zarr:
                 return True, f"time count changed ({actual_count} -> {expected_count})"
             if old_sig is not None and old_sig != new_sig:
                 return True, "signature changed"
-            if attrs.get("_nc2zarr_atomic_write") == 1 and old_sig == new_sig:
+            if committed:
+                if old_sig != new_sig:
+                    return True, "committed group missing/mismatched signature"
                 return False, "committed group: signature and count match"
             # Preserve legacy stores written before atomic publishing was added.
             # Their metadata cannot prove that every chunk was written; an
@@ -163,6 +168,17 @@ class NC2Zarr:
             return False, "legacy group: source count/signature match"
         finally:
             ds.close()
+
+    @staticmethod
+    def _read_group_attrs(group_path: Path) -> dict:
+        """Read Zarr v3/v2 group attributes without xarray's reserved-key filtering."""
+        v3 = group_path / "zarr.json"
+        v2 = group_path / ".zattrs"
+        if v3.is_file():
+            return json.loads(v3.read_text()).get("attributes", {})
+        if v2.is_file():
+            return json.loads(v2.read_text())
+        return {}
 
     def _source_signature(self, files: list[Path]) -> str:
         parts = [f"{p.name}:{p.stat().st_size}:{p.stat().st_mtime_ns}" for p in sorted(files)]
@@ -199,6 +215,7 @@ class NC2Zarr:
         staged_store = stage / "store.zarr"
         staged_store.mkdir()
         root_metadata = ("zarr.json", ".zgroup", ".zattrs")
+        published = False
         try:
             # Preserve existing store format (v2/v3) without relying on the
             # installed Zarr version's default. No consolidated metadata is
@@ -207,17 +224,25 @@ class NC2Zarr:
                 src = cice_store / name
                 if src.is_file():
                     shutil.copy2(src, staged_store / name)
-            ready = ds.assign_attrs(_nc2zarr_atomic_write=1)
+            expected_sig = ds.attrs.get("_nc2zarr_source_signature")
+            if not isinstance(expected_sig, str) or not expected_sig:
+                raise RuntimeError(f"[{month}] missing source signature before writing")
+            # The public SHUGA namespace avoids reserved _nc* attribute names.
+            # Keep the old source metadata as well for backwards compatibility.
+            ready = ds.assign_attrs(shuga_nc2zarr_source_signature=expected_sig,
+                                    shuga_nc2zarr_atomic_write=1)
             t0 = time.perf_counter()
             ready.to_zarr(staged_store, group=month, mode="a", consolidated=False)
             self.logger.info("[%s] staged Zarr write took %.1fs", month, time.perf_counter() - t0)
             with xr.open_zarr(staged_store, group=month, consolidated=False, chunks=None) as check:
                 if dict(check.sizes) != dict(ready.sizes) or set(check.variables) != set(ready.variables):
                     raise RuntimeError(f"[{month}] staged Zarr dimensions/variables differ")
-                if check.attrs.get("_nc2zarr_source_signature") != ready.attrs.get("_nc2zarr_source_signature"):
-                    raise RuntimeError(f"[{month}] staged Zarr source signature differs")
-                if check.attrs.get("_nc2zarr_atomic_write") != 1:
-                    raise RuntimeError(f"[{month}] staged Zarr completion attribute missing")
+                disk_attrs = self._read_group_attrs(staged_store / month)
+                actual_sig = disk_attrs.get("shuga_nc2zarr_source_signature")
+                if actual_sig != expected_sig:
+                    raise RuntimeError(f"[{month}] staged Zarr source signature differs: expected={expected_sig!r}, actual={actual_sig!r}, keys={sorted(disk_attrs)}")
+                if disk_attrs.get("shuga_nc2zarr_atomic_write") != 1:
+                    raise RuntimeError(f"[{month}] staged Zarr completion attribute missing: keys={sorted(disk_attrs)}")
                 if "time" in ready.coords and not np.array_equal(check.time.values, ready.time.values):
                     raise RuntimeError(f"[{month}] staged Zarr timestamps differ")
             # Initialise root metadata on first write only, before publishing
@@ -233,6 +258,7 @@ class NC2Zarr:
                 group_path.rename(backup)
             try:
                 (staged_store / month).rename(group_path)
+                published = True
             except BaseException:
                 if backup.exists() and not group_path.exists():
                     backup.rename(group_path)
@@ -240,10 +266,10 @@ class NC2Zarr:
         finally:
             # If a hard kill happened between backing up and publishing, the
             # previous group remains recoverable in the staging directory.
-            if backup.exists() and not group_path.exists():
-                self.logger.warning("[%s] retaining previous group at %s", month, backup)
-            else:
+            if published:
                 shutil.rmtree(stage, ignore_errors=True)
+            else:
+                self.logger.warning("[%s] staged write/validation did not publish; retaining diagnostic data at %s", month, stage)
 
     def _delete_source_files(self, files: Iterable[Path]) -> None:
         for path in files:
