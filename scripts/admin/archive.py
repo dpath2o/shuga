@@ -4,7 +4,12 @@ Administrative staging/check script for CICE run directories and AFIM archive.
 
 Default behaviour is DRY-RUN.
 
-This version uses ONLY the explicit MAPPED_CASES dictionary below to map:
+For --experiment-group LFI-waves-dyntens, DTSF_CASES selects the three
+DTSF cases explicitly. Stage all dated history files regardless of existing
+monthly Zarr directories, so partial conversions can be recovered. The
+legacy mappings and unprocessed-month behaviour remain the default.
+
+This version uses ONLY the explicit group-specific case dictionaries below to map:
 
     CICE run directory name -> AFIM archive experiment directory name
 
@@ -70,6 +75,7 @@ Archive then clean CICE run directories:
     afim_archive_admin.py --send-to-archive --clean-cice-run-dirs --verbose
 """
 import argparse
+import filecmp
 import re
 import shutil
 import sys
@@ -88,6 +94,9 @@ DEFAULT_ARCHIVE_ROOT = "/g/data/gv90/da1339/afim_output"
 #
 # This dictionary is authoritative. Any run directory not listed here is skipped.
 #
+DTSF_GROUP = "LFI-waves-dyntens"
+DTSF_CASES = {name: name for name in ("dtsf-ctrl", "dtsf-waves-only", "dtsf-baseline")}
+
 MAPPED_CASES = {"free-slip"   : "free-slip-no-drag",
                 "free-slip01" : "Cs-high-ktens-zero",
                 "free-slip02" : "no-slip-LFI-match"}
@@ -101,7 +110,7 @@ def natural_key(text):
     """Human/natural sorting: free-slip2 before free-slip10."""
     return [int(chunk) if chunk.isdigit() else chunk.lower() for chunk in re.split(r"([0-9]+)", str(text))]
 
-def list_run_dirs(runs_root):
+def list_run_dirs(runs_root, mapped_cases=None):
     """
     List CICE run dirs:
 
@@ -122,7 +131,7 @@ def list_run_dirs(runs_root):
         name = path.name
         if name.startswith("free-slip-tides"):
             continue
-        if name.startswith("free-slip") or name.startswith("no-slip") or name.startswith("frcg-exp"):
+        if (mapped_cases is not None and name in mapped_cases) or name.startswith(("free-slip", "no-slip", "frcg-exp")):
             run_dirs.append(path)
     return sorted(run_dirs, key = lambda p: natural_key(p.name))
 
@@ -222,6 +231,9 @@ def copy_file(src, dst, dry_run = True, overwrite = False, verbose = False):
         error
     """
     if dst.exists() and not overwrite:
+        if not dst.is_file() or not filecmp.cmp(src, dst, shallow=False):
+            print(f"ERROR: conflicting archive file: {src} -> {dst}", file=sys.stderr)
+            return "error"
         if verbose:
             print(f"  exists: {dst}")
         return "exists"
@@ -249,6 +261,9 @@ def move_file(src, dst, dry_run = True, overwrite = False, verbose = False):
         error
     """
     if dst.exists() and not overwrite:
+        if not dst.is_file() or not filecmp.cmp(src, dst, shallow=False):
+            print(f"ERROR: conflicting archive file: {src} -> {dst}", file=sys.stderr)
+            return "error"
         if verbose:
             print(f"  exists: {dst}")
         return "exists"
@@ -300,7 +315,7 @@ def root_metadata_files(run_dir):
         if not path.is_file():
             continue
         name = path.name
-        if name.startswith("cice.runlog") or name.startswith("ice"):
+        if name.startswith("cice.runlog") or name.startswith("ice") or name == "mpi_exit_status.txt":
             files.append(path)
     return sorted(files, key=lambda p: natural_key(p.name))
 
@@ -324,6 +339,12 @@ def newest_restart_file(run_dir):
     files = restart_iced_files(run_dir)
     if not files:
         return None
+    pointer = run_dir / "ice.restart_file"
+    if pointer.is_file():
+        name = Path(pointer.read_text().strip().strip("\'" + chr(34))).name
+        for path in files:
+            if path.name == name:
+                return path
     return max(files, key=lambda p: p.stat().st_mtime)
 
 def history_archive_target(exp_dir, src):
@@ -485,6 +506,7 @@ def process_run_dir(
     move_history_files=False,
     clean_run_dirs=False,
     verbose=False,
+    all_history=False,
 ):
     """
     Compare one run directory with one archive experiment and optionally stage files.
@@ -499,7 +521,7 @@ def process_run_dir(
     for path in history_files:
         month_key = month_key_from_history_file(path)
 
-        if month_key not in processed_months:
+        if all_history or month_key not in processed_months:
             unprocessed.append(path)
 
     row = {
@@ -754,13 +776,14 @@ def main():
     group = args.experiment_group.strip()
     if not group or group in {".", ".."} or "/" in group or "\\" in group:
         parser.error("--experiment-group must be one directory name")
-    if not MAPPED_CASES:
+    mapped_cases = DTSF_CASES if group == DTSF_GROUP else MAPPED_CASES
+    if not mapped_cases:
         parser.error("MAPPED_CASES is empty")
     # Resolve deterministic destinations even for brand-new experiments. The
     # copy helpers create parents only when --send-to-archive is requested.
     group_root = archive_root if archive_root.name == group else archive_root / group
     destinations = {}
-    for case, experiment in MAPPED_CASES.items():
+    for case, experiment in mapped_cases.items():
         parts = experiment.split("/")
         if len(parts) == 2 and parts[0] == group:
             experiment = parts[1]
@@ -769,7 +792,11 @@ def main():
         destinations[case] = group_root / experiment
     if len(set(destinations.values())) != len(destinations):
         parser.error("MAPPED_CASES must use distinct experiment destinations")
-    run_dirs = list_run_dirs(runs_root)
+    run_dirs = list_run_dirs(runs_root, mapped_cases)
+    if group == DTSF_GROUP:
+        missing = set(mapped_cases) - {p.name for p in run_dirs}
+        if missing:
+            parser.error(f"Missing DTSF run directories: {sorted(missing)}")
 
     if dry_run:
         print("Mode: DRY-RUN. No files will be copied, moved, or deleted.")
@@ -777,10 +804,8 @@ def main():
     else:
         print("Mode: SEND-TO-ARCHIVE. Files may be copied or moved.")
 
-    if args.move_history_files:
-        print("History file action: MOVE unprocessed history files.")
-    else:
-        print("History file action: COPY unprocessed history files.")
+    selection = "all history files" if group == DTSF_GROUP else "unprocessed history files"
+    print(f"History file action: {'MOVE' if args.move_history_files else 'COPY'} {selection}.")
 
     if args.clean_cice_run_dirs:
         print("Clean CICE run dirs: ENABLED.")
@@ -794,7 +819,7 @@ def main():
     print()
 
     print("MAPPED_CASES:")
-    for run_case in sorted(MAPPED_CASES, key=natural_key):
+    for run_case in sorted(mapped_cases, key=natural_key):
         print(f"  {run_case} -> {destinations[run_case]}")
     print()
 
@@ -804,7 +829,7 @@ def main():
     for run_dir in run_dirs:
         run_case = run_dir.name
 
-        if run_case not in MAPPED_CASES:
+        if run_case not in mapped_cases:
             skipped.append(run_case)
 
             if args.verbose:
@@ -827,6 +852,7 @@ def main():
             move_history_files=args.move_history_files,
             clean_run_dirs=args.clean_cice_run_dirs,
             verbose=args.verbose,
+            all_history=(group == DTSF_GROUP),
         )
 
         rows.append(row)
