@@ -6,7 +6,7 @@ import pandas as pd
 import xarray as xr
 from shuga.configs import RunSpec,ClassificationSpec,MetricsSpec,ShugaPaths
 from shuga.io import load_cice,load_classified
-from shuga.metrics.calculations import compute_volume_series,compute_thickness_series
+from shuga.metrics.calculations import compute_area_series,compute_volume_series,compute_thickness_series,compute_persistence_mask
 from shuga.plotting.cice import CICEPlotter
 from shuga.core.regions import ANTARCTIC_8_REGIONS
 
@@ -56,12 +56,13 @@ def native_series(out):
             h=ds.hi.where(covered)/ds.aice.where(covered)
             vol=compute_volume_series(ds.aice,h,area,mask,name="volume",long_name="Native CICE ice volume").compute()/1e9
             thick=compute_thickness_series(ds.aice,h,area,mask,name="thickness",long_name="Ice-covered mean thickness").compute()
-            for t,v,hv in zip(vol.time.values,vol.values,thick.values):
-                rows.append(dict(case=case,domain=domain,date=pd.Timestamp(t),volume_km3=float(v),thickness_m=float(hv)))
+            extent=compute_area_series(xr.ones_like(ds.aice),area,mask,name="extent",long_name="Classified ice extent").compute()/1e6
+            for t,v,hv,e in zip(vol.time.values,vol.values,thick.values,extent.values):
+                rows.append(dict(case=case,domain=domain,date=pd.Timestamp(t),volume_km3=float(v),thickness_m=float(hv),extent_km2=float(e)))
     df=pd.DataFrame(rows)
     df.to_csv(out/"native_thickness_volume.csv",index=False)
     for domain in ("FI","SI"):
-        for field,units,tag in (("volume_km3","km³","V"),("thickness_m","m","T")):
+        for field,units,tag in (("volume_km3","km³","V"),("thickness_m","m","T"),("extent_km2","km²","E")):
             fig,ax=plt.subplots(figsize=(10,3.8))
             for case in CASES:
                 d=df[(df.case==case)&(df.domain==domain)]
@@ -77,11 +78,17 @@ def main():
     ap.add_argument("--case",choices=CASES)
     ap.add_argument("--regions",default=",".join(ANTARCTIC_8_REGIONS))
     ap.add_argument("--stride",type=int,default=15)
+    ap.add_argument("--fields",default="",help="Optional comma-separated map fields; default all applicable")
+    ap.add_argument("--priority-date",default="1996-06-15")
     ap.add_argument("--start",default="1996-04-01")
     ap.add_argument("--end",default="1996-11-30")
     a=ap.parse_args()
     a.out.mkdir(parents=True,exist_ok=True)
     regions=a.regions.split(",")
+    if a.stride<1: ap.error("--stride must be positive")
+    if any(r not in ANTARCTIC_8_REGIONS for r in regions): ap.error("Unknown region")
+    requested=set(a.fields.split(",")) if a.fields else set()
+    if requested-set(SCALES): ap.error("Unknown field")
     if a.mode=="native":
         native_series(a.out)
         return
@@ -107,12 +114,16 @@ def main():
     dates=pd.DatetimeIndex(ds.time.values)
     selected=dates[(dates>=pd.Timestamp(a.start))&(dates<=pd.Timestamp(a.end))][::a.stride]
     if not len(selected): raise ValueError("No selected map dates")
+    # Produce the presentation date first, then the remaining chronology.
+    priority=pd.Timestamp(a.priority_date)
+    selected=([priority]+[t for t in selected if t!=priority]) if priority in selected else list(selected)
     def draw(x,field,region,tag):
         reg=ANTARCTIC_8_REGIONS[region]["plot_region"]
-        data=p.pygmt_da_prep(x,lon=lon,lat=lat,region=reg)
+        if requested and field not in requested: return
         out=a.out/a.case/field/region/f"{tag}_{a.case}_{field}_{METHOD}.png"
         out.parent.mkdir(parents=True,exist_ok=True)
-        if out.exists(): return
+        if out.exists() and out.stat().st_size>0: return
+        data=p.pygmt_da_prep(x,lon=lon,lat=lat,region=reg)
         fig=pygmt.Figure()
         proj=p.projection_from_region(reg,fig_size=12)
         cmap,series=SCALES[field]
@@ -121,7 +132,9 @@ def main():
         if not data.empty:
             fig.plot(x=data["lon"],y=data["lat"],style=p.plt_cfg.grid_style,fill=data["z"],cmap=True)
         fig.colorbar(position=p.plt_cfg.colorbar_position,frame=[f"x+l{field}"])
-        fig.savefig(out)
+        tmp=out.with_name(out.stem+".tmp.png")
+        fig.savefig(tmp)
+        tmp.replace(out)
         print(out,flush=True)
     for t in selected:
         day=ds.sel(time=t).load()
@@ -129,12 +142,13 @@ def main():
         ice=day.aice>.15
         # Preserve native hi convention; do not silently convert to floe thickness.
         fields={"aice":day.aice.where(ice),"hi":day.hi.where(ice),
-                "FIHI_TS":day.hi.where(m),"FIHI_ice":(day.hi/day.aice.where(day.aice>0)).where(m),"FIC":day.aice.where(m,0)}
+                "FIHI_TS":day.hi.where(m),"FIHI_ice":(day.hi/day.aice.where(day.aice>0)).where(m),"FIC":day.aice.where(m)}
         fields.update({n:day[n].where(ice) for n in names if n not in ("aice","hi")})
         for field,x in fields.items():
             for region in regions: draw(x,field,region,t.strftime("%Y%m%d"))
     # Persistence over the common requested period; edge handling inherited from shuga.
-    fip=100*mask.sel(time=slice(a.start,a.end)).mean("time",skipna=True).load()
-    for region in regions: draw(fip,"FIP",region,"period")
+    if not requested or "FIP" in requested:
+        fip=compute_persistence_mask(mask.sel(time=slice(a.start,a.end)),name="FIP",long_name="Fast ice persistence").compute()
+        for region in regions: draw(fip.where(fip>0),"FIP",region,"period")
 
 if __name__=="__main__": main()
