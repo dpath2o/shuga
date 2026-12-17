@@ -29,6 +29,16 @@ def context(case,domain="FI"):
     p=CICEPlotter(run_cfg=run,cls_cfg=cls,met_cfg=met,pth_cfg=paths,chunks={"time":7})
     return dict(run_cfg=run,cls_cfg=cls,met_cfg=met,pth_cfg=paths),p
 
+def write_table(path,rows):
+    # Values are directly computed from the selected time series; no findings inferred.
+    lines=[r"\begin{tabular}{lrrrrr}",r"\toprule",
+           r"Metric & Ctrl & Waves & DTSF & $\Delta_W$ & $\Delta_T$\\",r"\midrule"]
+    for label,values in rows:
+        c,w,t=values
+        lines.append(label+" & "+" & ".join(f"{x:.3g}" for x in (c,w,t,w-c,t-w))+r"\\")
+    lines.extend([r"\bottomrule",r"\end{tabular}"])
+    path.write_text("\n".join(lines)+"\n")
+
 def native_series(out):
     """Use existing shuga metric formulae with ice-covered, not effective, thickness.
 
@@ -61,6 +71,13 @@ def native_series(out):
                 rows.append(dict(case=case,domain=domain,date=pd.Timestamp(t),volume_km3=float(v),thickness_m=float(hv),extent_km2=float(e)))
     df=pd.DataFrame(rows)
     df.to_csv(out/"native_thickness_volume.csv",index=False)
+    stats=df[df.date.dt.year==1996].groupby(["domain","case"])[["volume_km3","thickness_m","extent_km2"]].mean()
+    stats.to_csv(out/"1996_native_summary.csv")
+    rows_table=[]
+    for domain in ("FI","SI"):
+        for name,label in (("volume_km3",r"Volume (km$^3$)"),("thickness_m",r"Thickness (m)"),("extent_km2",r"Extent (km$^2$)")):
+            rows_table.append((domain+" "+label,[stats.loc[(domain,case),name] for case in CASES]))
+    write_table(out/"1996_native_table.tex",rows_table)
     for domain in ("FI","SI"):
         for field,units,tag in (("volume_km3","km³","V"),("thickness_m","m","T"),("extent_km2","km²","E")):
             fig,ax=plt.subplots(figsize=(10,3.8))
@@ -118,6 +135,12 @@ def main():
         stats=wide[wide.date.dt.year==1996].groupby(["metric","region","units"])[list(CASES)+["waves_effect","DTSF_effect","combined_effect"]].mean()
         stats.to_csv(a.out/"1996_shuga_summary.csv")
         print(stats.to_string(),flush=True)
+        table=[]
+        for (metric,region,units),row in stats.iterrows():
+            if region=="total" and metric in ("FIA","SIA"):
+                label=metric+" "+r"(\texttt{\detokenize{"+units+"}})"
+                table.append((label,[row[case] for case in CASES]))
+        write_table(a.out/"1996_area_table.tex",table)
         for (name,region),sub in wide.groupby(["metric","region"]):
             domain=name[:2]
             _,p=context(CASES[0],domain)
