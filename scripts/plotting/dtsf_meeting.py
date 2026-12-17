@@ -54,7 +54,8 @@ def main():
     if a.case==CASES[2]: names+=["ktens_eff","dtens_flarge"]
     ds=load_cice(**cfg,variables=names+["TLON","TLAT"],hemisphere="SH",chunks={"time":7})
     masks=load_classified(**cfg,classification=METHOD,variables=["FI_mask"],hemisphere="SH",grid_type="Tc",chunks={"time":7})
-    ds,mask=xr.align(ds,masks["FI_mask"],join="exact")
+    ds,mask=xr.align(ds,masks["FI_mask"],join="inner")
+    if not ds.sizes.get("time",0): raise ValueError("No common history/classification dates")
     pygmt=p._require_pygmt()
     lon,lat=ds["TLON"],ds["TLAT"]
     dates=pd.DatetimeIndex(ds.time.values)
