@@ -1347,6 +1347,52 @@ class CICEPlotter:
         fig.savefig(path)
         return str(path)
 
+    def plot_tabular_timeseries(self, series: Mapping[str, pd.Series], *,
+                               output_path: str | Path, title: str, ylabel: str,
+                               zero_line: bool = False) -> str:
+        """PyGMT time series from already calculated, date-indexed metrics."""
+        from tempfile import TemporaryDirectory
+        pygmt = self._require_pygmt()
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        clean = {label: pd.Series(s.to_numpy(dtype=float), index=pd.to_datetime(s.index)).sort_index()
+                 for label, s in series.items()}
+        finite = [s[np.isfinite(s)] for s in clean.values()]
+        finite = [s for s in finite if not s.empty]
+        if not finite:
+            raise ValueError("No finite time-series values")
+        xmin = min(s.index.min() for s in finite)
+        xmax = max(s.index.max() for s in finite)
+        if xmin == xmax:
+            xmin -= pd.Timedelta(days=1)
+            xmax += pd.Timedelta(days=1)
+        ymin = min(float(s.min()) for s in finite)
+        ymax = max(float(s.max()) for s in finite)
+        if zero_line:
+            ymin, ymax = min(ymin, 0.0), max(ymax, 0.0)
+        pad = .08*(ymax-ymin) if ymax>ymin else max(.01,abs(ymin)*.08)
+        bounds = [xmin.isoformat(), xmax.isoformat(), ymin-pad, ymax+pad]
+        ylabel = ylabel.replace("³","@+3@+").replace("²","@+2@+")
+        pens = ("1.5p,blue","1.5p,red","1.5p,green3","1.5p,orange")
+        with TemporaryDirectory(prefix="shuga-gmt-series-") as work:
+            fig = pygmt.Figure()
+            fig.basemap(region=bounds, projection="X16c/6c",
+                        frame=["WSen","xaf",f"yaf+l{ylabel}",f"+t{title}"])
+            if zero_line:
+                base=Path(work)/"zero.tsv"
+                base.write_text(f"{xmin.isoformat()}\t0\n{xmax.isoformat()}\t0\n")
+                fig.plot(data=str(base), coltypes="0T", pen="0.6p,gray50")
+            for i,(label,s) in enumerate(clean.items()):
+                if not np.isfinite(s).any():
+                    continue
+                table=Path(work)/f"series-{i}.tsv"
+                pd.DataFrame({"date":s.index.strftime("%Y-%m-%dT%H:%M:%S"),"value":s.values}).to_csv(
+                    table,sep="\t",header=False,index=False,na_rep="NaN")
+                fig.plot(data=str(table),coltypes="0T",pen=pens[i%len(pens)],label=label)
+            fig.legend(position="JTR+jTR+o0.2c",box="+gwhite+p0.5p")
+            fig.savefig(str(path))
+        return str(path)
+
     def plot_regional_field(self, da: xr.DataArray, lon: xr.DataArray, lat: xr.DataArray, *,
                             region: Sequence[float], output_path: str | Path, title: str,
                             cmap: str, series: Sequence[float], colorbar_label: str,
