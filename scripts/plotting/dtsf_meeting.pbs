@@ -64,16 +64,19 @@ metrics)
     done
     ;;
 series)
-    python scripts/plotting/dtsf_meeting.py --mode series --out "$FIGS" --plot-backend "${PLOT_BACKEND:-matplotlib}"
+    python scripts/plotting/dtsf_meeting.py --mode series --out "$FIGS/pygmt"
     ;;
 native)
-    python scripts/plotting/dtsf_meeting.py --mode native --out "$FIGS"
+    python scripts/plotting/dtsf_meeting.py --mode native --out "$FIGS/pygmt"
+    ;;
+native-cached)
+    python scripts/plotting/dtsf_meeting.py --mode native-cached --out "$FIGS/pygmt" --native-csv "$FIGS/native_thickness_volume.csv"
     ;;
 metrics-preview)
-    python scripts/plotting/dtsf_meeting.py --mode metrics-preview --out "$FIGS/preview-existing-metrics"
+    python scripts/plotting/dtsf_meeting.py --mode metrics-preview --out "$FIGS/pygmt/preview-existing-metrics"
     ;;
 preview)
-    python scripts/plotting/dtsf_meeting.py --mode preview --out "$FIGS/preview-control-waves"
+    python scripts/plotting/dtsf_meeting.py --mode preview --out "$FIGS/pygmt/preview-control-waves"
     ;;
 maps)
     : "${SIM:?Set SIM}"
