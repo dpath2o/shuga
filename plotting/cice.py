@@ -1347,6 +1347,42 @@ class CICEPlotter:
         fig.savefig(path)
         return str(path)
 
+    def plot_regional_field(self, da: xr.DataArray, lon: xr.DataArray, lat: xr.DataArray, *,
+                            region: Sequence[float], output_path: str | Path, title: str,
+                            cmap: str, series: Sequence[float], colorbar_label: str,
+                            fig_size: float | None = None) -> str:
+        """Render a prepared CICE field using SHUGA's PyGMT map primitives.
+
+        File-backed XYZ and CPT inputs avoid array-based GMT virtual files.
+        Stage diagnostics allow a native GMT abort to be localised.
+        """
+        from tempfile import TemporaryDirectory
+        pygmt = self._require_pygmt()
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = self.pygmt_da_prep(da, lon=lon, lat=lat, region=region)
+        proj = self.projection_from_region(region, fig_size=fig_size or self.plt_cfg.region_fig_size)
+        with TemporaryDirectory(prefix="shuga-gmt-") as work:
+            xyz = Path(work)/"field.xyz"
+            cpt = Path(work)/"field.cpt"
+            if not data.empty:
+                np.savetxt(xyz, data[["lon","lat","z"]].to_numpy(dtype="float64"), fmt="%.12g")
+            print(f"GMT {path.name}: Figure", flush=True)
+            fig = pygmt.Figure()
+            print(f"GMT {path.name}: base layer", flush=True)
+            self.pygmt_base_layer(fig, region, proj, title=title)
+            print(f"GMT {path.name}: makecpt", flush=True)
+            pygmt.makecpt(cmap=cmap, series=list(series), continuous=True, output=str(cpt))
+            if not data.empty:
+                print(f"GMT {path.name}: plot {len(data)} points", flush=True)
+                fig.plot(data=str(xyz), style=self.plt_cfg.grid_style, cmap=str(cpt))
+            print(f"GMT {path.name}: colorbar", flush=True)
+            fig.colorbar(position=self.plt_cfg.colorbar_position,
+                         frame=[f"xaf+l{colorbar_label}"], cmap=str(cpt))
+            print(f"GMT {path.name}: savefig", flush=True)
+            fig.savefig(str(path))
+        return str(path)
+
     def plot_var_by_region(self, date_str: str, variable: str, *,
                            method     : str | None = None,
                            region_name: str | None = None,
