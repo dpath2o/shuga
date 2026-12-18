@@ -248,19 +248,10 @@ def main():
     names=["aice","hi","strength","divu","shear"]
     if a.case!=CASES[0]: names+=["fsdrad","wave_sig_ht"]
     if a.case==CASES[2]: names+=["ktens_eff","dtens_flarge"]
-    ds=load_cice(**cfg,variables=names+["TLON","TLAT"]+(["tmask"] if a.plot_backend=="matplotlib" else []),hemisphere="SH",chunks={"time":7})
+    ds=load_cice(**cfg,variables=names+["TLON","TLAT"],hemisphere="SH",chunks={"time":7})
     masks=load_classified(**cfg,classification=METHOD,variables=["FI_mask"],hemisphere="SH",grid_type="Tc",chunks={"time":7})
     ds,mask=xr.align(ds,masks["FI_mask"],join="inner")
     if not ds.sizes.get("time",0): raise ValueError("No common history/classification dates")
-    if a.plot_backend=="gmt":
-        pygmt=p._require_pygmt()
-    else:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        land=ds["tmask"]
-        if "time" in land.dims: land=land.isel(time=0,drop=True)
-        land=land.squeeze(drop=True).load()
     lon,lat=ds["TLON"].load(),ds["TLAT"].load()
     dates=pd.DatetimeIndex(ds.time.values)
     selected=dates[(dates>=pd.Timestamp(a.start))&(dates<=pd.Timestamp(a.end))][::a.stride]
@@ -274,33 +265,12 @@ def main():
         out=a.out/a.case/field/region/f"{tag}_{a.case}_{field}_{METHOD}.png"
         out.parent.mkdir(parents=True,exist_ok=True)
         if out.exists() and out.stat().st_size>0: return
-        print(f"Rendering {a.plot_backend}: {out}",flush=True)
-        data=p.pygmt_da_prep(x,lon=lon,lat=lat,region=reg)
+        print(f"Rendering PyGMT: {out}",flush=True)
         cmap,series=SCALES[field]
         tmp=out.with_name(out.stem+".tmp.png")
-        if a.plot_backend=="gmt":
-            fig=pygmt.Figure()
-            proj=p.projection_from_region(reg,fig_size=12)
-            pygmt.makecpt(cmap=cmap,series=series,continuous=True)
-            p.pygmt_base_layer(fig,reg,proj,title=f"{a.case} {region} {field} {tag}")
-            if not data.empty:
-                fig.plot(x=data["lon"],y=data["lat"],style=p.plt_cfg.grid_style,fill=data["z"],cmap=True)
-            fig.colorbar(position=p.plt_cfg.colorbar_position,frame=[f"x+l{field}"])
-            fig.savefig(tmp)
-        else:
-            # Offline fallback: native grid points and model land mask, not GMT coastlines.
-            land_points=p.pygmt_da_prep(xr.ones_like(lon).where(land==0),lon=lon,lat=lat,region=reg)
-            fig,ax=plt.subplots(figsize=(10,5))
-            ax.set_facecolor("#ecf5fb")
-            ax.scatter(land_points["lon"],land_points["lat"],s=3,c="#b8b8b8",linewidths=0)
-            dots=ax.scatter(data["lon"],data["lat"],c=data["z"],s=4,linewidths=0,
-                           cmap="RdBu_r" if cmap=="polar" else cmap,vmin=series[0],vmax=series[1])
-            ax.set_xlim(reg[0],reg[1]); ax.set_ylim(reg[2],reg[3])
-            ax.set_aspect(1/max(0.1,np.cos(np.deg2rad((reg[2]+reg[3])/2))))
-            ax.set_xlabel("Longitude (°)"); ax.set_ylabel("Latitude (°)")
-            ax.set_title(f"{a.case} | {region} | {field} | {tag}")
-            fig.colorbar(dots,ax=ax,label=field,shrink=.8)
-            fig.tight_layout(); fig.savefig(tmp,dpi=180); plt.close(fig)
+        p.plot_regional_field(x,lon,lat,region=reg,output_path=tmp,
+                              title=f"{a.case} {region} {field} {tag}",
+                              cmap=cmap,series=series,colorbar_label=field,fig_size=12)
         tmp.replace(out)
         print(out,flush=True)
     for t in selected:
