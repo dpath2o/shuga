@@ -16,6 +16,7 @@ module use /g/data/xp65/public/modules
 module load conda/analysis3-26.08
 export PYTHONPATH="$(dirname "$SHUGA"):${PYTHONPATH:-}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export PYTHONFAULTHANDLER=1
 export TMPDIR="/scratch/gv90/da1339/dtsf-analysis/$PBS_JOBID"
 export DASK_TEMPORARY_DIRECTORY="$TMPDIR"
 mkdir -p "$TMPDIR" "$FIGS"
@@ -76,7 +77,7 @@ preview)
     ;;
 maps)
     : "${SIM:?Set SIM}"
-    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$FIGS" --stride "${STRIDE:-15}" --start "${MAP_START:-1996-04-01}" --end "${MAP_END:-1996-11-30}" --regions "$REGIONS" --fields "$MAP_FIELDS" --plot-backend "${PLOT_BACKEND:-matplotlib}"
+    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$FIGS/pygmt" --stride "${STRIDE:-15}" --start "${MAP_START:-1996-04-01}" --end "${MAP_END:-1996-11-30}" --regions "$REGIONS" --fields "$MAP_FIELDS"
     ;;
 *) echo "Unknown PHASE $PHASE" >&2; exit 2;;
 esac
