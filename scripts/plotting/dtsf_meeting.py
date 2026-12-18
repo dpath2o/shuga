@@ -39,6 +39,40 @@ def write_table(path,rows):
     lines.extend([r"\bottomrule",r"\end{tabular}"])
     path.write_text("\n".join(lines)+"\n")
 
+def _tarea_scale(units, raw_total):
+    """Resolve area units for this complete Southern Hemisphere grid.
+
+    A missing unit must not silently introduce a factor of 10^4 or 10^6.
+    The hemisphere is about 2.55e14 m2, or about 2e14 m2 if land is excluded.
+    This conservative range is specific to the full SH DTSF analysis.
+    """
+    units=str(units or "").lower().strip().replace(" ","").replace("**","").replace("^","").replace("²","2")
+    factors={"m2":1.0,"cm2":1e-4,"km2":1e6}
+    if units and units not in factors:
+        raise ValueError(f"Unexpected tarea units: {units!r}")
+    candidates=[units] if units else list(factors)
+    valid=[u for u in candidates if 8e13 <= raw_total*factors[u] <= 2.8e14]
+    if len(valid)!=1:
+        raise ValueError(f"Cannot verify SH tarea scale: units={units!r}, raw area sum={raw_total:.6g}, candidates={valid}")
+    u=valid[0]
+    return u,factors[u]
+
+def _tarea_m2(area):
+    area=area.isel(time=0,drop=True) if "time" in area.dims else area
+    if area.ndim!=2:
+        raise ValueError(f"Expected 2-D tarea, got {area.dims}")
+    area=area.load()
+    values=np.asarray(area.values,dtype="float64")
+    if np.any(np.isfinite(values)&(values<0)):
+        raise ValueError("Negative finite values in tarea")
+    raw_total=float(np.sum(values[np.isfinite(values)],dtype="float64"))
+    declared=area.attrs.get("units","")
+    units,scale=_tarea_scale(declared,raw_total)
+    print(f"tarea: declared units={declared!r}; resolved={units}; SH area={raw_total*scale:.6g} m2",flush=True)
+    result=area.astype("float64")*scale
+    result.attrs=dict(area.attrs,units="m2")
+    return result
+
 def native_series(out, *, preview=False):
     """Use existing shuga metric formulae with ice-covered, not effective, thickness.
 
@@ -62,10 +96,7 @@ def native_series(out, *, preview=False):
                 # Total sea ice is derived from concentration, not a stored SI classification.
                 mask=ds.aice>=cfg["cls_cfg"].aice_thresh
             if not ds.sizes.get("time",0): raise ValueError("No common history/classification dates")
-            area=ds.tarea
-            units=str(area.attrs.get("units","")).lower().replace(" ","").replace("**","").replace("^","")
-            if units not in ("m2","cm2","km2"): raise ValueError(f"Unexpected tarea units: {units}")
-            area=area*{"m2":1,"cm2":1e-4,"km2":1e6}[units]
+            area=_tarea_m2(ds.tarea)
             covered=ds.aice>0
             mask=mask.fillna(False).astype(bool)&covered
             h=ds.hi.where(covered)/ds.aice.where(covered)
