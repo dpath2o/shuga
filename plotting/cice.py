@@ -1396,7 +1396,8 @@ class CICEPlotter:
     def plot_regional_field(self, da: xr.DataArray, lon: xr.DataArray, lat: xr.DataArray, *,
                             region: Sequence[float], output_path: str | Path, title: str,
                             cmap: str, series: Sequence[float], colorbar_label: str,
-                            fig_size: float | None = None) -> str:
+                            fig_size: float | None = None,
+                            colorbar_position: str | None = None) -> str:
         """Render a prepared CICE field using SHUGA's PyGMT map primitives.
 
         File-backed XYZ and CPT inputs avoid array-based GMT virtual files.
@@ -1423,7 +1424,7 @@ class CICEPlotter:
                 print(f"GMT {path.name}: plot {len(data)} points", flush=True)
                 fig.plot(data=str(xyz), style=self.plt_cfg.grid_style, cmap=str(cpt))
             print(f"GMT {path.name}: colorbar", flush=True)
-            fig.colorbar(position=self.plt_cfg.colorbar_position,
+            fig.colorbar(position=colorbar_position or self.plt_cfg.colorbar_position,
                          frame=[f"xaf+l{colorbar_label}"], cmap=str(cpt))
             print(f"GMT {path.name}: savefig", flush=True)
             fig.savefig(str(path))
