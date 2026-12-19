@@ -19,7 +19,8 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export PYTHONFAULTHANDLER=1
 export TMPDIR="/scratch/gv90/da1339/dtsf-analysis/$PBS_JOBID"
 export DASK_TEMPORARY_DIRECTORY="$TMPDIR"
-mkdir -p "$TMPDIR" "$FIGS"
+PLOT_ROOT="${PLOT_ROOT:-$FIGS/pygmt-v2}"
+mkdir -p "$TMPDIR" "$FIGS" "$PLOT_ROOT"
 cd "$SHUGA"
 REGIONS="${REGIONS_SAFE:-DML|WIO|EIO|Aus|VOL|AS|BS|WS}"
 REGIONS="${REGIONS//|/,}"
@@ -64,23 +65,32 @@ metrics)
     done
     ;;
 series)
-    python scripts/plotting/dtsf_meeting.py --mode series --out "$FIGS/pygmt"
+    python scripts/plotting/dtsf_meeting.py --mode series --out "$PLOT_ROOT"
     ;;
 native)
-    python scripts/plotting/dtsf_meeting.py --mode native --out "$FIGS/pygmt"
+    python scripts/plotting/dtsf_meeting.py --mode native --out "$PLOT_ROOT"
     ;;
 native-cached)
-    python scripts/plotting/dtsf_meeting.py --mode native-cached --out "$FIGS/pygmt" --native-csv "$FIGS/native_thickness_volume.csv"
+    python scripts/plotting/dtsf_meeting.py --mode native-cached --out "$PLOT_ROOT" --native-csv "${NATIVE_CSV:-$FIGS/native_thickness_volume.csv}"
     ;;
 metrics-preview)
-    python scripts/plotting/dtsf_meeting.py --mode metrics-preview --out "$FIGS/pygmt/preview-existing-metrics"
+    python scripts/plotting/dtsf_meeting.py --mode metrics-preview --out "$PLOT_ROOT/preview-existing-metrics"
     ;;
 preview)
-    python scripts/plotting/dtsf_meeting.py --mode preview --out "$FIGS/pygmt/preview-control-waves"
+    python scripts/plotting/dtsf_meeting.py --mode preview --out "$PLOT_ROOT/preview-control-waves"
     ;;
 maps)
     : "${SIM:?Set SIM}"
-    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$FIGS/pygmt" --stride "${STRIDE:-15}" --start "${MAP_START:-1996-04-01}" --end "${MAP_END:-1996-11-30}" --regions "$REGIONS" --fields "$MAP_FIELDS"
+    python scripts/plotting/dtsf_meeting.py --mode maps --case "$SIM" --out "$PLOT_ROOT" --stride "${STRIDE:-1}" --start "${MAP_START:-1996-01-01}" --end "${MAP_END:-1996-12-31}" --regions "$REGIONS" --fields "$MAP_FIELDS"
+    ;;
+fip)
+    : "${SIM:?Set SIM}"
+    python scripts/plotting/dtsf_meeting.py --mode fip --case "$SIM" --out "$PLOT_ROOT" --regions "$REGIONS"
+    ;;
+animations)
+    : "${SIM:?Set SIM}"
+    if ! command -v ffmpeg >/dev/null 2>&1; then module load ffmpeg; fi
+    python scripts/plotting/dtsf_meeting.py --mode animations --case "$SIM" --out "$PLOT_ROOT" --regions "$REGIONS" --fields "$MAP_FIELDS" --fps "${FPS:-12}"
     ;;
 *) echo "Unknown PHASE $PHASE" >&2; exit 2;;
 esac
