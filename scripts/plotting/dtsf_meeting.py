@@ -1,5 +1,8 @@
 """Generate matched 1995–96 DTSF figures from shuga classification and history stores."""
 import argparse
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -13,11 +16,71 @@ from shuga.core.regions import ANTARCTIC_8_REGIONS
 CASES=("dtsf-ctrl","dtsf-waves-only","dtsf-baseline")
 GROUP="LFI-waves-dyntens"
 METHOD="binary-days"
-SCALES={"aice":("viridis",[0,1,.05]),"hi":("viridis",[0,3,.1]),
-        "FIHI_TS":("viridis",[0,3,.1]),"FIC":("viridis",[0,1,.05]),
-        "strength":("viridis",[0,50000,2500]),"divu":("polar",[-20,20,2]),"shear":("viridis",[0,40,2]),"FIHI_ice":("viridis",[0,3,.1]),"fsdrad":("viridis",[0,1000,50]),
-        "wave_sig_ht":("viridis",[0,6,.25]),"ktens_eff":("viridis",[.01,.2,.01]),
-        "dtens_flarge":("viridis",[0,1,.05]),"FIP":("viridis",[0,100,5])}
+# Fixed physical scales shared by every experiment, date and region.
+# All CPT series are [minimum, maximum], never an increment.
+SCALES={
+    "aice":("cmocean/ice",[0,1],"Sea-ice concentration (fraction)"),
+    "hi":("cmocean/thermal",[0,3],"Effective thickness (m)"),
+    "FIHI_TS":("cmocean/thermal",[0,3],"Fast-ice effective thickness (m)"),
+    "FIC":("cmocean/ice",[0,1],"Fast-ice concentration (fraction)"),
+    "strength":("cmocean/matter",[0,50000],"Compressive strength (native units)"),
+    "divu":("cmocean/balance",[-20,20],"Divergence (native units)"),
+    "shear":("cmocean/speed",[0,40],"Shear (native units)"),
+    "FIHI_ice":("cmocean/thermal",[0,3],"Ice-covered fast-ice thickness (m)"),
+    "fsdrad":("cmocean/deep",[0,1000],"Floe radius (native units)"),
+    "wave_sig_ht":("cmocean/amp",[0,6],"Significant wave height (m)"),
+    "ktens_eff":("cmocean/matter",[0.01,0.20],"Effective tensile coefficient (1)"),
+    "dtens_flarge":("cmocean/dense",[0,1],"Large-floe ice-area fraction (1)"),
+    "FIP":("cmocean/ice",[0,100],"Fast-ice persistence (%)"),
+}
+# 29–31 December 1996 have invalid centred classification in this pilot.
+# Retain raw histories and raw CSVs; do not display these FI values as true zero.
+FI_VALID_END=pd.Timestamp("1996-12-28")
+YEAR_START="1996-01-01"
+YEAR_END="1996-12-31"
+FI_FIELDS={"FIC","FIHI_TS","FIHI_ice"}
+
+def raw_fields(case):
+    fields=["aice","hi","strength","divu","shear"]
+    if case!=CASES[0]: fields+=["fsdrad","wave_sig_ht"]
+    if case==CASES[2]: fields+=["ktens_eff","dtens_flarge"]
+    return fields
+
+def daily_fields(case):
+    return raw_fields(case)+["FIC","FIHI_TS","FIHI_ice"]
+
+def selected_fields(case, requested):
+    return [name for name in daily_fields(case) if not requested or name in requested]
+
+def plot_curve(s, domain):
+    return s.where(s.index<=FI_VALID_END) if domain=="FI" else s
+
+def frame_path(out,case,field,region,tag):
+    return out/case/field/region/f"{tag}_{case}_{field}_{METHOD}.png"
+
+def animate_frames(out,case,fields,regions,fps):
+    ffmpeg=shutil.which("ffmpeg")
+    if not ffmpeg: raise RuntimeError("ffmpeg not found; load the NCI ffmpeg module")
+    dates=pd.date_range(YEAR_START,YEAR_END)
+    for field in fields:
+        for region in regions:
+            paths=[frame_path(out,case,field,region,t.strftime("%Y%m%d")) for t in dates]
+            missing=[p for p in paths if not p.is_file() or p.stat().st_size==0]
+            if missing: raise RuntimeError(f"{case}/{field}/{region}: {len(missing)} missing frames; first: {missing[0]}")
+            dest=out/"animations"/case/field/region/f"1996_{case}_{field}_{region}.mp4"
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            if dest.is_file() and dest.stat().st_size>0: continue
+            tmp=dest.with_name(dest.stem+".tmp.mp4")
+            with TemporaryDirectory(prefix="dtsf-frames-") as work:
+                for i,path in enumerate(paths):
+                    (Path(work)/f"{i:04d}.png").symlink_to(path.resolve())
+                subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-y","-framerate",str(fps),
+                    "-i",str(Path(work)/"%04d.png"),"-vf",
+                    "scale=1600:1000:force_original_aspect_ratio=decrease,pad=1600:1000:(ow-iw)/2:(oh-ih)/2:white,setsar=1",
+                    "-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(tmp)],check=True)
+            tmp.replace(dest)
+            print(f"Animation: {dest}",flush=True)
+
 
 def context(case,domain="FI"):
     run=RunSpec(sim_name=case,start_date="1995-01-01",end_date="1996-12-31",
@@ -74,6 +137,8 @@ def _tarea_m2(area):
     return result
 
 def native_series(out, *, preview=False, cached=None):
+    ts_out=out/"timeseries"
+    ts_out.mkdir(parents=True,exist_ok=True)
     """Use existing shuga metric formulae with ice-covered, not effective, thickness.
 
     CICE history hi is volume per grid-cell area. hi/aice is the ratio of
@@ -124,11 +189,11 @@ def native_series(out, *, preview=False, cached=None):
                 ("thickness_m","m",f"{domain}T_native_total.png","ice-covered mean thickness"),
             ):
                 _,plotter=context(cases[0],domain)
-                curves={case:df[(df.case==case)&(df.domain==domain)].set_index("date")[field] for case in cases}
-                plotter.plot_tabular_timeseries(curves,output_path=out/filename,
+                curves={case:plot_curve(df[(df.case==case)&(df.domain==domain)].set_index("date")[field],domain) for case in cases}
+                plotter.plot_tabular_timeseries(curves,output_path=ts_out/filename,
                     title=f"{domain} {label}: control and waves only (DTSF pending)",ylabel=units)
         return
-    stats=df[df.date.dt.year==1996].groupby(["domain","case"])[["volume_km3","thickness_m","extent_km2"]].mean()
+    stats=df[(df.date.dt.year==1996)&(df.date<=FI_VALID_END)].groupby(["domain","case"])[["volume_km3","thickness_m","extent_km2"]].mean()
     stats.to_csv(out/"1996_native_summary.csv")
     rows_table=[]
     for domain in ("FI","SI"):
@@ -138,26 +203,29 @@ def native_series(out, *, preview=False, cached=None):
     for domain in ("FI","SI"):
         for field,units,tag in (("volume_km3","km³","V"),("thickness_m","m","T"),("extent_km2","km²","E")):
             _,plotter=context(CASES[0],domain)
-            curves={case:df[(df.case==case)&(df.domain==domain)].set_index("date")[field] for case in CASES}
-            plotter.plot_tabular_timeseries(curves,output_path=out/f"{domain}{tag}_native_total.png",
+            curves={case:plot_curve(df[(df.case==case)&(df.domain==domain)].set_index("date")[field],domain) for case in CASES}
+            plotter.plot_tabular_timeseries(curves,output_path=ts_out/f"{domain}{tag}_native_total.png",
                 title=domain+" native CICE "+field.split("_")[0],ylabel=units)
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out",type=Path,required=True)
-    ap.add_argument("--mode",choices=("series","maps","native","preview","metrics-preview","native-cached"),required=True)
+    ap.add_argument("--mode",choices=("series","maps","fip","animations","native","preview","metrics-preview","native-cached"),required=True)
     ap.add_argument("--case",choices=CASES)
     ap.add_argument("--plot-backend",choices=("gmt",),default="gmt")
     ap.add_argument("--native-csv",type=Path)
     ap.add_argument("--regions",default=",".join(ANTARCTIC_8_REGIONS))
-    ap.add_argument("--stride",type=int,default=15)
+    ap.add_argument("--stride",type=int,default=1)
     ap.add_argument("--fields",default="",help="Optional comma-separated map fields; default all applicable")
-    ap.add_argument("--priority-date",default="1996-06-15")
-    ap.add_argument("--start",default="1996-04-01")
-    ap.add_argument("--end",default="1996-11-30")
+    ap.add_argument("--fps",type=int,default=12)
+    ap.add_argument("--start",default=YEAR_START)
+    ap.add_argument("--end",default=YEAR_END)
     a=ap.parse_args()
     a.out.mkdir(parents=True,exist_ok=True)
     regions=a.regions.split(",")
+    ts_out=a.out/"timeseries"
+    if a.mode in ("series","metrics-preview"): ts_out.mkdir(parents=True,exist_ok=True)
+    if a.fps<1: ap.error("--fps must be positive")
     if a.stride<1: ap.error("--stride must be positive")
     if any(r not in ANTARCTIC_8_REGIONS for r in regions): ap.error("Unknown region")
     requested=set(a.fields.split(",")) if a.fields else set()
@@ -176,8 +244,8 @@ def main():
                     with_data.append(ds[list(names)].load())
             for name in names:
                 _,plotter=context(CASES[0],domain)
-                curves={case:pd.Series(ds[name].values,index=pd.to_datetime(ds.time.values)) for case,ds in zip(CASES[:2],with_data)}
-                plotter.plot_tabular_timeseries(curves,output_path=a.out/f"{name}_total.png",
+                curves={case:plot_curve(pd.Series(ds[name].values,index=pd.to_datetime(ds.time.values)),domain) for case,ds in zip(CASES[:2],with_data)}
+                plotter.plot_tabular_timeseries(curves,output_path=ts_out/f"{name}_total.png",
                     title=f"{name}: stored shuga metric (DTSF pending)",ylabel=str(with_data[0][name].attrs.get("units","")))
         return
     if a.mode=="series":
@@ -200,7 +268,7 @@ def main():
         wide["DTSF_effect"]=wide[CASES[2]]-wide[CASES[1]]
         wide["combined_effect"]=wide[CASES[2]]-wide[CASES[0]]
         wide.to_csv(a.out/"shuga_metrics_contrasts.csv",index=False)
-        stats=wide[wide.date.dt.year==1996].groupby(["metric","region","units"])[list(CASES)+["waves_effect","DTSF_effect","combined_effect"]].mean()
+        stats=wide[(wide.date.dt.year==1996)&(wide.date<=FI_VALID_END)].groupby(["metric","region","units"])[list(CASES)+["waves_effect","DTSF_effect","combined_effect"]].mean()
         stats.to_csv(a.out/"1996_shuga_summary.csv")
         print(stats.to_string(),flush=True)
         table=[]
@@ -213,58 +281,100 @@ def main():
             domain=name[:2]
             _,p=context(CASES[0],domain)
             method=METHOD if domain=="FI" else "raw"
-            curves={case:sub.set_index("date")[case] for case in CASES}
-            p.plot_tabular_timeseries(curves,output_path=a.out/f"{name}_{region}.png",
+            curves={case:plot_curve(sub.set_index("date")[case],domain) for case in CASES}
+            p.plot_tabular_timeseries(curves,output_path=ts_out/f"{name}_{region}.png",
                 title=f"{name} {region}",ylabel=str(sub.units.iloc[0]))
             if name in ("FIA","SIA") and region=="total":
-                curves={"Waves - control":sub.set_index("date").waves_effect,
-                        "DTSF - waves":sub.set_index("date").DTSF_effect}
-                p.plot_tabular_timeseries(curves,output_path=a.out/f"{name}_delta_total.png",
+                curves={"Waves - control":plot_curve(sub.set_index("date").waves_effect,domain),
+                        "Baseline - control":plot_curve(sub.set_index("date").combined_effect,domain)}
+                p.plot_tabular_timeseries(curves,output_path=ts_out/f"{name}_delta_total.png",
                     title=f"{name}: matched differences",ylabel=str(sub.units.iloc[0]),zero_line=True)
         return
-    if not a.case: ap.error("--case required for maps")
+    if not a.case: ap.error("--case required for maps/fip/animations")
+    fields=selected_fields(a.case,requested)
+    if a.mode=="animations":
+        if not fields: ap.error("No applicable animation fields")
+        animate_frames(a.out,a.case,fields,regions,a.fps)
+        return
+    if a.mode=="maps" and not fields: ap.error("No applicable daily fields (FIP uses --mode fip)")
     cfg,p=context(a.case)
-    names=["aice","hi","strength","divu","shear"]
-    if a.case!=CASES[0]: names+=["fsdrad","wave_sig_ht"]
-    if a.case==CASES[2]: names+=["ktens_eff","dtens_flarge"]
+    # Only open what is needed; monthly map jobs still read the existing stores.
+    names=["aice"] if a.mode=="fip" else list(dict.fromkeys(
+        ["aice"]+(["hi"] if set(fields)&{"hi","FIHI_TS","FIHI_ice"} else [])+
+        [f for f in fields if f in raw_fields(a.case)]))
     ds=load_cice(**cfg,variables=names+["TLON","TLAT"],hemisphere="SH",chunks={"time":7})
-    masks=load_classified(**cfg,classification=METHOD,variables=["FI_mask"],hemisphere="SH",grid_type="Tc",chunks={"time":7})
-    ds,mask=xr.align(ds,masks["FI_mask"],join="inner")
-    if not ds.sizes.get("time",0): raise ValueError("No common history/classification dates")
     lon,lat=ds["TLON"].load(),ds["TLAT"].load()
-    dates=pd.DatetimeIndex(ds.time.values)
-    selected=dates[(dates>=pd.Timestamp(a.start))&(dates<=pd.Timestamp(a.end))][::a.stride]
-    if not len(selected): raise ValueError("No selected map dates")
-    # Produce the presentation date first, then the remaining chronology.
-    priority=pd.Timestamp(a.priority_date)
-    selected=([priority]+[t for t in selected if t!=priority]) if priority in selected else list(selected)
-    def draw(x,field,region,tag):
+    need_mask=a.mode=="fip" or bool(set(fields)&FI_FIELDS)
+    if need_mask:
+        masks=load_classified(**cfg,classification=METHOD,variables=["FI_mask"],hemisphere="SH",grid_type="Tc",chunks={"time":7})
+        mask=masks["FI_mask"]
+    def draw(x,field,region,tag,subtitle=None):
         reg=ANTARCTIC_8_REGIONS[region]["plot_region"]
-        if requested and field not in requested: return
-        out=a.out/a.case/field/region/f"{tag}_{a.case}_{field}_{METHOD}.png"
+        out=frame_path(a.out,a.case,field,region,tag)
         out.parent.mkdir(parents=True,exist_ok=True)
         if out.exists() and out.stat().st_size>0: return
-        print(f"Rendering PyGMT: {out}",flush=True)
-        cmap,series=SCALES[field]
+        cmap,series,label=SCALES[field]
+        # Native metadata are authoritative for quantities with uncertain units.
+        if field in {"strength","divu","shear","fsdrad"}:
+            label=label.replace("native units",str(x.attrs.get("units") or "native units"))
+        title=f"{a.case} {region} {field} {tag}" if subtitle is None else f"{a.case} {region} {field} {subtitle}"
         tmp=out.with_name(out.stem+".tmp.png")
         p.plot_regional_field(x,lon,lat,region=reg,output_path=tmp,
-                              title=f"{a.case} {region} {field} {tag}",
-                              cmap=cmap,series=series,colorbar_label=field,fig_size=12)
+                              title=title,cmap=cmap,series=series,
+                              colorbar_label=label,fig_size=12,
+                              colorbar_position="JBC+w8c/0.35c+h+jTC+o0c/0.4c")
         tmp.replace(out)
         print(out,flush=True)
-    for t in selected:
+    if a.mode=="fip":
+        # Annual FIP uses only valid classified days, not the false zeros at the end.
+        valid=pd.date_range(YEAR_START,FI_VALID_END)
+        if not valid.isin(pd.DatetimeIndex(mask.time.values)).all():
+            raise ValueError("Missing valid dates in annual FI classification")
+        fip=compute_persistence_mask(mask.sel(time=valid),name="FIP",long_name="Fast ice persistence").compute()
+        for region in regions:
+            draw(fip.where(fip>0),"FIP",region,"period",f"1996 ({len(valid)} valid days)")
+        return
+    dates=pd.date_range(a.start,a.end)[::a.stride]
+    if not len(dates) or not dates.isin(pd.DatetimeIndex(ds.time.values)).all():
+        raise ValueError("Selected daily history dates missing")
+    if need_mask:
+        valid=dates[dates<=FI_VALID_END]
+        if not valid.isin(pd.DatetimeIndex(mask.time.values)).all():
+            raise ValueError("Selected valid classification dates missing")
+    for t in dates:
+        tag=t.strftime("%Y%m%d")
+        if all(frame_path(a.out,a.case,f,r,tag).is_file() and
+               frame_path(a.out,a.case,f,r,tag).stat().st_size>0 for f in fields for r in regions):
+            continue
         day=ds.sel(time=t).load()
-        m=mask.sel(time=t).load().fillna(False).astype(bool)
         ice=day.aice>.15
-        # Preserve native hi convention; do not silently convert to floe thickness.
-        fields={"aice":day.aice.where(ice),"hi":day.hi.where(ice),
-                "FIHI_TS":day.hi.where(m),"FIHI_ice":(day.hi/day.aice.where(day.aice>0)).where(m),"FIC":day.aice.where(m)}
-        fields.update({n:day[n].where(ice) for n in names if n not in ("aice","hi")})
-        for field,x in fields.items():
-            for region in regions: draw(x,field,region,t.strftime("%Y%m%d"))
-    # Persistence over the common requested period; edge handling inherited from shuga.
-    if not requested or "FIP" in requested:
-        fip=compute_persistence_mask(mask.sel(time=slice(a.start,a.end)),name="FIP",long_name="Fast ice persistence").compute()
-        for region in regions: draw(fip.where(fip>0),"FIP",region,"period")
+        if need_mask:
+            m=mask.sel(time=t).load().fillna(False).astype(bool) if t<=FI_VALID_END else xr.zeros_like(day.aice,dtype=bool)
+        values={name:day[name].where(ice) for name in names if name!="aice"}
+        values["aice"]=day.aice.where(day.aice>0)
+        if "FIC" in fields: values["FIC"]=day.aice.where(m)
+        if "FIHI_TS" in fields: values["FIHI_TS"]=day.hi.where(m)
+        if "FIHI_ice" in fields: values["FIHI_ice"]=(day.hi/day.aice.where(day.aice>0)).where(m)
+        # Audit bounded diagnostics without changing the data or palette limits.
+        for field in ("dtens_flarge","ktens_eff"):
+            if field in fields:
+                arr=np.asarray(values[field].values)
+                finite=arr[np.isfinite(arr)]
+                if finite.size:
+                    lo,hi=SCALES[field][1]
+                    outside=np.count_nonzero((finite<lo-1e-6)|(finite>hi+1e-6))
+                    quantiles=np.quantile(finite,[.01,.5,.99])
+                    print(f"{tag} {field}: min={finite.min():.6g}, max={finite.max():.6g}, "
+                          f"p01/p50/p99={quantiles.tolist()}, outside expected bounds={outside}/{finite.size}; units={day[field].attrs.get('units')!r}",flush=True)
+        if {"dtens_flarge","ktens_eff"}<=set(fields):
+            residual=values["ktens_eff"]-(0.01+0.19*values["dtens_flarge"])
+            finite=np.abs(residual.values[np.isfinite(residual.values)])
+            if finite.size:
+                print(f"{tag} |Keff-(0.01+0.19*FL)| p50/p99/max="
+                      f"{np.quantile(finite,[.5,.99,1]).tolist()}; compare daily averaging/neutral conditioning",flush=True)
+        for field in fields:
+            for region in regions:
+                subtitle=f"{tag} (classification unavailable)" if field in FI_FIELDS and t>FI_VALID_END else None
+                draw(values[field],field,region,tag,subtitle)
 
 if __name__=="__main__": main()
